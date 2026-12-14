@@ -55,7 +55,7 @@ lab start m03  catch up to the start of a module, only if you're behind
 |---|---|
 | `~/lab/course/` | this repository, read-only: guides, YAML, the demo app |
 | `~/lab/work/` | your own copies: copy a module folder here before you edit |
-| `~/lab/cluster.yaml` | what `lab cluster` builds: 1 control plane + 3 workers |
+| `~/lab/cluster.yaml` | what `lab cluster` builds: 1 control plane + 3 workers (`~/lab/course/lib/cluster.yaml` wins when your instructor ships one) |
 
 **Reading a guide on the VM:** open it in VS Code and press `Ctrl+Shift+V` for the formatted view, or open this repository on GitHub in Chrome. Commands copy exactly from either.
 

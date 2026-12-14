@@ -123,11 +123,11 @@ podman images
 *In the story:* your own cluster, where mistakes cost nothing.
 
 ```bash
-cat ~/lab/cluster.yaml          # ~/lab/course/cluster.yaml wins if it exists
+cat ~/lab/cluster.yaml          # ~/lab/course/lib/cluster.yaml wins if your instructor ships one
 lab cluster
 ```
 
-**What `lab`` cluster` does:**
+**What `lab cluster` does:**
 
 1. Runs `kind create cluster --config <file> --wait 5m`.
 2. If that fails, retries inside `systemd-run --scope --user -p Delegate=yes`.
@@ -525,7 +525,7 @@ lab cluster
 kind export logs ~/lab/work/kind-logs --name lab
 ```
 
-**Note:** clusters on rootless Podman don't reliably survive a VM reboot, because node container IPs can change. Treat the cluster as disposable: recreating it from `~/lab/cluster.yaml` with `lab cluster` takes 3-5 minutes.
+**Note:** a kind cluster does not survive a VM restart by itself (its nodes are containers), so your VM rebuilds it for you. After a restart, give it about 5 minutes: `lab status` shows `cluster rebuild: RUNNING` until it is ready. What you deployed is gone after the rebuild, so keep your work as YAML in `~/lab/work/`. If `lab status` shows FAIL, run `lab cluster` yourself (3-5 minutes).
 
 **Close the ticket (KG-101):** show the platform lead `kubectl top nodes` answering on your cluster (Exercise 6), and the control plane you broke and brought back in Exercise 9.
 
