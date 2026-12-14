@@ -2,6 +2,12 @@
 
 Outline topic 4.4, plus the LDAP note. You run a company directory (OpenLDAP), put Keycloak in front of it as the identity provider, read the tokens it issues, and sign in to a small web app with OpenID Connect, as an LDAP user, with group membership arriving as a claim.
 
+> **Ticket KG-114** · from: HR and IT
+>
+> "Staff should sign in with the company directory, not shared passwords. Leaving the company must mean losing access everywhere."
+>
+> **Done when:** an LDAP user signs in to an app through Keycloak with OpenID Connect, with their groups (Exercises 1-4).
+
 **Time:** about 2 hours.
 
 Key terms: [GLOSSARY.md#m14](../GLOSSARY.md#m14)
@@ -21,7 +27,14 @@ kubectl config set-context --current --namespace=identity
 
 **Who does what.** **LDAP** is a directory: it stores people, groups and passwords, and answers "is this password right?" and "who is in this group?". **Keycloak** is an identity provider: it shows the login page, checks the password (here, against LDAP), and issues signed **tokens** that apps trust. **OpenID Connect (OIDC)** is the protocol between app, browser and Keycloak. Apps never see a password; they see a token, and check its signature.
 
+> **Your track in this module:** Exercise 1: **kind** · Exercise 2: **kind** · Exercise 3: **kind** · Exercise 4: **kind** · Break-fix challenge: **kind**.
+> OKE track: this whole module runs on kind: `kubectl config use-context kind-lab` now, and back with `kubectl config use-context oke` at the end. Your prompt shows the context.
+
 ## Exercise 1: A directory with OpenLDAP
+
+**Where:** kind, whatever your track
+
+*In the story:* HR keeps the staff list. Put it in a directory the platform can read.
 
 **1.1 Install.**
 
@@ -81,6 +94,10 @@ dn:uid=bob,ou=people,dc=shop,dc=lab
 Seven entries, the two groups with their members, and Bob's password works for a **bind**, which is how anything checks an LDAP password.
 
 ## Exercise 2: Keycloak as the identity provider (4.4)
+
+**Where:** kind, whatever your track
+
+*In the story:* one place where staff sign in, for every app the platform runs.
 
 **2.1 Install.**
 
@@ -184,6 +201,10 @@ $KC get groups -r shop --fields name | jq -c '.[]'
 
 ## Exercise 3: Read a token (4.4)
 
+**Where:** kind, whatever your track
+
+*In the story:* look inside what a sign-in hands an app, so you can tell the auditors exactly what an app learns about a person.
+
 ```bash
 TOKEN=$(curl -s -X POST localhost:30091/realms/shop/protocol/openid-connect/token \
   -d grant_type=password -d client_id=shop-web -d "client_secret=$CLIENT_SECRET" \
@@ -216,6 +237,10 @@ curl -s localhost:30091/realms/shop/protocol/openid-connect/certs | jq '.keys[] 
 The `password` grant is used here only to look at a token from the terminal: real apps never handle the user's password (it's deprecated in OAuth 2.1). They use the **authorization code** flow, next.
 
 ## Exercise 4: Sign in to an app with OIDC (4.4)
+
+**Where:** kind, whatever your track
+
+*In the story:* the first app to use company sign-in instead of shared passwords.
 
 ```bash
 cat oidc-app/app.py | head -30
@@ -262,6 +287,10 @@ podman logs oidc-app | tail -6
 
 ## Break-fix challenge
 
+**Where:** kind, whatever your track
+
+*In the story:* after a change, nobody from the directory can sign in.
+
 ```bash
 $KC update clients/$CID -r shop -s 'redirectUris=["http://localhost:8091/callback"]'
 ```
@@ -273,6 +302,8 @@ Signing in to http://localhost:8090 now fails on Keycloak's page. Read the messa
 Keycloak shows `Invalid parameter: redirect_uri`. The app asks to come back to `http://localhost:8090/callback`, which is no longer in the client's allowed list. Keycloak refuses to send a code anywhere that isn't registered: that is what stops an attacker from redirecting codes to their own site. Fix: `$KC update clients/$CID -r shop -s 'redirectUris=["http://localhost:8090/callback"]'`. Never use a wildcard `*` redirect in production.
 
 </details>
+
+**Close the ticket (KG-114):** show HR and IT a staff member from the directory signing in to the app through Keycloak (Exercise 4), and the token's claims that tell the app who they are (Exercise 3).
 
 ## Clean-up
 

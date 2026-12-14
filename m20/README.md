@@ -2,6 +2,12 @@
 
 All outline topics, and the course overview's "How the tools fit together". No new tools today: you assemble what you built in M1 to M19 into one path from code to a user's request, release a new version through it, watch it, deliver the same chart to OKE, and fix three incidents.
 
+> **Ticket KG-120** · from: everyone
+>
+> "Launch day. Release 1.1 of the shop through the whole platform you built this week, and keep it up through whatever goes wrong."
+>
+> **Done when:** 1.1 is live through Git, the gateway and sign-in, and the three incidents are closed (Exercises 2-7).
+
 **Time:** 75 minutes for the core (Exercises 0, 2, 3, 4 and incident 7.1). Exercises 1, 5, 6 and incidents 7.2-7.3 are optional: do them if you have time, or after the course.
 
 Key terms: [GLOSSARY.md#m20](../GLOSSARY.md#m20)
@@ -32,7 +38,14 @@ Key terms: [GLOSSARY.md#m20](../GLOSSARY.md#m20)
 | See what happened | Fluent Bit, logs | M17 |
 | Run it in the cloud | OKE, OCIR | M2, M4, M9, M18 |
 
+> **Your track in this module:** Exercises 0-5 and 7: **kind** · Exercise 6 (optional): **OKE**.
+> OKE track: the capstone runs on kind, where the whole platform from this week is: `kubectl config use-context kind-lab` now. Exercise 6 names the `oke` context in every command.
+
 ## Exercise 0: The platform
+
+**Where:** kind, whatever your track
+
+*In the story:* the morning of launch day: check every part of the platform you built is up.
 
 ```bash
 lab start m20
@@ -65,6 +78,10 @@ Ready for m20.
 
 ## Exercise 1 (optional): Predict the path
 
+**Where:** kind, whatever your track
+
+*In the story:* before anything moves, say which parts a customer's request passes through.
+
 Before you touch anything, fill in this table on paper, then check it as you go.
 
 | Question | Your answer |
@@ -78,6 +95,10 @@ Before you touch anything, fill in this table on paper, then check it as you go.
 *(The answers are in the notes, and the exercises show each one.)*
 
 ## Exercise 2: Deliver the shop from Git
+
+**Where:** kind, whatever your track
+
+*In the story:* the shop goes out the only way allowed now: from Git.
 
 **2.1 Push the deploy repo to this Gitea.**
 
@@ -139,6 +160,10 @@ secret/shop-redis   Opaque   1      8s
 
 ## Exercise 3: Release 1.1 through the whole path
 
+**Where:** kind, whatever your track
+
+*In the story:* release 1.1, through Git and Argo CD, with nobody touching the cluster by hand.
+
 **3.1 The image.** In a real pipeline CI builds and pushes; here the 1.1 image is already in kind (`lab start m20` built it, as in M5). Check:
 
 ```bash
@@ -180,6 +205,10 @@ The migrate hook ran first (PreSync), the rollout replaced the Pod behind readin
 
 ## Exercise 4: The front door
 
+**Where:** kind, whatever your track
+
+*In the story:* customers and partners come in through one front door: HTTPS, and a token from the company sign-in.
+
 ```bash
 cat 01-edge.yaml
 kubectl apply -f 01-edge.yaml
@@ -217,6 +246,10 @@ The page is public; the API needs Alice's token; TLS comes from the lab CA. The 
 
 ## Exercise 5 (optional): Watch it
 
+**Where:** kind, whatever your track
+
+*In the story:* follow one customer's request through the logs, as on-call would.
+
 **5.1 One request, two log lines.**
 
 ```bash
@@ -253,6 +286,10 @@ Back to 1 replica (values-dev.yaml): self-heal. Check your Exercise 1 answer.
 
 ## Exercise 6 (optional): The same chart on OKE
 
+**Where:** OKE, whatever your track
+
+*In the story:* the same chart on the cloud cluster, for the CTO who asked in Module 4.
+
 ```bash
 NS=$(oci os ns get --query data --raw-output)
 REG=ocir.ap-hyderabad-1.oci.oraclecloud.com
@@ -273,6 +310,10 @@ Already logged in to Helm from M18 (the login survives reboots)? Skip the three 
 **Expected:** `appVersion: "1.0"` and `version: 0.1.0` pulled from OCIR; `STATUS: deployed`; the rollout finishes in about 10 seconds with two Pods Running on different OKE nodes; the logs show `Uvicorn running on http://0.0.0.0:8080` and `GET /healthz ... 200 OK` (readiness uses `/healthz` because Redis is off, see M18 6.4); then `release "shop" uninstalled`. The same chart and the same image ran on a laptop-sized kind cluster and on a managed cloud cluster; only values changed. (Argo CD could deliver to OKE too, as a second destination cluster: `argocd cluster add`.)
 
 ## Exercise 7: Three incidents
+
+**Where:** kind, whatever your track
+
+*In the story:* three incidents on launch day. Diagnose before you open an answer, as on a real call.
 
 7.1 is part of the core; 7.2 and 7.3 are optional. Each starts with a command that breaks something, the way a bad commit or a mistake would. Write down your diagnosis before you open the answer.
 
@@ -367,6 +408,8 @@ sleep 60; kubectl -n logging logs deploy/log-sink | grep -c lost-
 `0`: the `lost-` requests never arrive, just as in M17's break-fix. With memory buffering and the chart's retry limit, a chunk that `cannot be retried` is dropped. The application ran fine the whole time; only its logs are gone, and nobody noticed. Lessons: alert on the pipeline itself (`fluentbit_output_errors_total`, `fluentbit_output_retries_failed_total`, or the backend's ingestion rate), not only on the apps; for logs you can't lose, use `storage.type filesystem` and a higher `Retry_Limit`.
 
 </details>
+
+**Close the ticket (KG-120):** launch day is done when 1.1 answers through the front door with a valid token (Exercises 3 and 4), and each incident in Exercise 7 has a cause and a fix written down. For the Wrap-up, look back at tickets KG-101 to KG-119: each one built a part of the picture at the top of this module.
 
 ## Wrap-up
 

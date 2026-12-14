@@ -2,6 +2,12 @@
 
 Outline topics: 1.1 Why orchestration, 1.2 Architecture, 1.13 Networking model, plus a preview of 2.7 Static Pods.
 
+> **Ticket KG-101** · from: the platform lead
+>
+> "Welcome to the platform team. Before you touch anything shared, get your own lab cluster and learn how it works, including what happens when its control plane breaks."
+>
+> **Done when:** your cluster runs with Metrics Server, and you've broken and fixed its control plane (Exercises 5-11).
+
 ## Objectives
 
 By the end of this lab each student can:
@@ -15,7 +21,7 @@ By the end of this lab each student can:
 
 **Time:** about 2.5 hours (login and image checks 15 min, cluster 20 min, architecture tour 60 min, break-fix 45 min, networking 30 min).
 
-Key terms: [GLOSSARY.md#m1](../GLOSSARY.md#m1)
+Key terms: [GLOSSARY.md#m01](../GLOSSARY.md#m01)
 
 **You need:** your lab VM's IP address, the shared SSH key `k8s-pe-student`, the `student` password, and your seat number (all on your sign-in slip).
 
@@ -67,7 +73,13 @@ If your laptop has VS Code, you can edit files and use a terminal on the lab VM 
 
 **If it fails:** "Permission denied (publickey)" means the `IdentityFile` path is wrong. On Windows, also run the `icacls` command from step 1 above. A connection that hangs at "Downloading VS Code Server" means the VM has no outbound internet, so tell your instructor.
 
+> **Your track in this module:** everyone does the same: Exercises 0-4 and 12 on your lab VM, Exercises 5-11 on your kind cluster. The OKE track starts in Module 2; your kind cluster is needed on both tracks.
+
 ## Exercises 0-4: Check how your VM is set up
+
+**Where:** your lab VM (no cluster yet)
+
+*In the story:* your first day on the platform team: know the machine you'll work on before you build on it.
 
 Your VM comes ready for the course, so you don't install anything. Instead, confirm each setting and learn why rootless kind needs it.
 
@@ -106,6 +118,10 @@ podman images
 
 ## Exercise 5 — Create the multi-node cluster
 
+**Where:** kind, everyone (OKE-track students need their kind cluster too)
+
+*In the story:* your own cluster, where mistakes cost nothing.
+
 ```bash
 cat ~/lab/cluster.yaml          # ~/lab/course/cluster.yaml wins if it exists
 lab cluster
@@ -131,6 +147,10 @@ podman ps --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}'
 
 ## Exercise 6 — Install Metrics Server with Helm
 
+**Where:** kind, whatever your track
+
+*In the story:* the first shared tool every cluster here gets: Metrics Server, installed the way the platform installs things (Helm).
+
 ```bash
 # The chart comes with the image (~/lab/charts): no download, so the whole class at once
 # don't depend on GitHub's release servers, which time out now and then.
@@ -147,6 +167,10 @@ sleep 60; kubectl top nodes
 **Why `--kubelet-insecure-tls`?** kind kubelets serve self-signed certificates, which Metrics Server can't verify. That's fine in a lab. On OKE you don't need the flag.
 
 ## Exercise 7 — Tour the architecture
+
+**Where:** kind, whatever your track
+
+*In the story:* learn the parts of a cluster before you're on call for one.
 
 **7.1 Inside a node.**
 
@@ -211,6 +235,10 @@ kubectl -n kube-system exec etcd-lab-control-plane -- etcdctl \
 **Why it matters:** only the API server talks to etcd. Secrets are stored here unencrypted unless an EncryptionConfiguration is set; this comes back in topic 1.9. On OKE, etcd is managed and invisible.
 
 ## Exercise 8 — Life of a `kubectl apply` and the reconciliation loop
+
+**Where:** kind, whatever your track
+
+*In the story:* what really happens between `kubectl apply` and a running Pod, so later problems make sense.
 
 **8.1 Watch the HTTP calls.**
 
@@ -294,6 +322,10 @@ kubectl get deploy web                      # back to 3/3
 
 ## Exercise 9 — Break the control plane on purpose
 
+**Where:** kind, whatever your track
+
+*In the story:* the platform lead's test: break the control plane on purpose, and bring it back.
+
 Before each step, write down the symptom you expect, then check.
 
 **9.1 No scheduler.**
@@ -371,6 +403,10 @@ Any Pod stuck in `Terminating` disappears within about 30 seconds once the kubel
 
 ## Exercise 10 — The networking model
 
+**Where:** kind, whatever your track
+
+*In the story:* how Pods talk to each other, the base for every network problem this week.
+
 **10.1 Pod CIDRs and Pod IPs.**
 
 ```bash
@@ -419,6 +455,10 @@ curl -sI http://localhost:30080 | head -1  # HTTP/1.1 200 OK
 The path is VM port 30080, then Podman's port forward, then the control-plane container's port 30080, then the NodePort rule, then a web Pod on any node.
 
 ## Exercise 11 — Break-fix challenges
+
+**Where:** kind, whatever your track
+
+*In the story:* your first incidents, on a cluster nobody else depends on.
 
 Each challenge breaks your own cluster. Open the box, run the command **without reading it closely**, close the box, then diagnose using only `kubectl`, `podman` and `crictl`. The fix is in the second box: open it only when you're done or stuck.
 
@@ -470,6 +510,10 @@ podman exec lab-worker2 systemctl stop containerd
 
 ## Exercise 12 — Reset, reboot and bandwidth tips
 
+**Where:** your lab VM
+
+*In the story:* keep your own lab healthy for the rest of the week.
+
 ```bash
 kubectl config set-context --current --namespace=default
 kubectl delete namespace m1          # leave the cluster up for M2
@@ -482,6 +526,8 @@ kind export logs ~/lab/work/kind-logs --name lab
 ```
 
 **Note:** clusters on rootless Podman don't reliably survive a VM reboot, because node container IPs can change. Treat the cluster as disposable: recreating it from `~/lab/cluster.yaml` with `lab cluster` takes 3-5 minutes.
+
+**Close the ticket (KG-101):** show the platform lead `kubectl top nodes` answering on your cluster (Exercise 6), and the control plane you broke and brought back in Exercise 9.
 
 ## Troubleshooting
 

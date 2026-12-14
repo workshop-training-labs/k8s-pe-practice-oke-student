@@ -2,6 +2,12 @@
 
 Outline topics 4.1 and 4.2. You build a small certificate authority with cert-manager, serve the web tier over HTTPS with a certificate that renews itself, then stop keeping passwords in YAML: External Secrets syncs them from a secret manager, first a simulated one on kind, then **OCI Vault** on OKE with no API keys anywhere, through workload identity.
 
+> **Ticket KG-113** · from: the auditors
+>
+> "The shop is HTTP only, and its passwords are in Git."
+>
+> **Done when:** the shop serves HTTPS with a certificate that renews itself, and its password comes from a secret manager (Exercises 1-4).
+
 **Time:** about 2 hours (kind: 1 h 20 min; OKE: 40 min).
 
 Key terms: [GLOSSARY.md#m13](../GLOSSARY.md#m13)
@@ -19,7 +25,23 @@ ls ~/lab/charts/cert-manager-*.tgz ~/lab/charts/external-secrets-*.tgz
 cp -r ~/lab/course/m13 ~/lab/work/ && cd ~/lab/work/m13
 ```
 
+> **Your track in this module:** Exercise 1: your track · Exercise 2: your track · Exercise 3: your track · Exercise 4: **OKE** · Break-fix challenge: your track.
+
 ## Exercise 1: cert-manager and a lab CA (4.1)
+
+**Where:** your track (kind or OKE)
+
+*In the story:* the audit says "HTTP only". First the shop needs a certificate authority it trusts.
+
+> **On OKE:** cert-manager is an OKE add-on: skip the `helm install`. A ClusterIssuer is cluster-wide, so make the same two issuers as namespaced **Issuers** in your namespace:
+>
+> ```bash
+> oke-yaml 01-issuers.yaml | yq '(select(.kind=="ClusterIssuer").kind) = "Issuer" | (select(.kind=="Certificate").spec.issuerRef.kind) = "Issuer"' | kubectl apply -f -
+> kubectl wait --for=condition=Ready certificate/lab-root-ca --timeout=60s
+> kubectl get secret lab-root-ca -o jsonpath='{.data.tls\.crt}' | base64 -d > lab-root-ca.crt
+> ```
+>
+> An Issuer reads its CA Secret from its own namespace, so `lab-root-ca` lives in yours. Each team gets its own CA this way; a platform team would offer one ClusterIssuer to all.
 
 **1.1 Install.**
 
@@ -75,6 +97,19 @@ Subject and issuer are the same: the root signed itself, and `CA:TRUE` lets it s
 **Issuers you'd use for real:** `ACME` (Let's Encrypt, with HTTP-01 or DNS-01 challenges) for public names; a company CA, Vault PKI or **OCI Certificates** for internal names. Only the `issuerRef` changes; Certificates look the same.
 
 ## Exercise 2: HTTPS for the web tier, renewed automatically (4.1)
+
+**Where:** your track (kind or OKE)
+
+*In the story:* HTTPS for the storefront, renewed automatically, so it never expires on a Saturday night.
+
+> **On OKE:**
+> ```bash
+> oke-yaml 02-web-tls.yaml | yq '(select(.kind=="Certificate").spec.issuerRef.kind) = "Issuer"' | kubectl apply -f -
+> kubectl rollout status deploy/tls-proxy
+> kubectl port-forward svc/tls-proxy 8443:443 &
+> ```
+>
+> Write `8443` wherever this exercise says `30443` (`--resolve shop.lab:8443:127.0.0.1 https://shop.lab:8443/...`, `-connect 127.0.0.1:8443`). Stop the port-forward with `kill %1` at the end.
 
 **2.1 Request and use a certificate.**
 
@@ -159,6 +194,18 @@ Request `shop-tls-2` (cert-manager keeps only the latest request by default), a 
 
 ## Exercise 3: External Secrets on kind (4.2)
 
+**Where:** your track (kind or OKE)
+
+*In the story:* "passwords in Git". The shop's Redis password comes from a secret manager instead, and rotates without a redeploy.
+
+> **On OKE:** External Secrets Operator is installed on OKE once for the class: skip the `helm install`. You can't create the `vault-sim` namespace, so your own namespace plays the secret manager: create `shop-redis` without `-n vault-sim`, then
+>
+> ```bash
+> oke-yaml 03-eso-local.yaml | yq '(select(.kind=="SecretStore").spec.provider.kubernetes.remoteNamespace) = "student" + strenv(NN)' | kubectl apply -f -
+> ```
+>
+> Drop `-n vault-sim` from the rotation command too. The sync and the rotation behave the same; only the "far away" store is nearer. Exercise 4 is the real thing.
+
 **Why?** In M2, `redis-auth` was created by hand and lived only in the cluster; in Git it would be base64, which is not encryption. The pattern teams use: the password lives in a **secret manager** (OCI Vault, HashiCorp Vault, AWS/Azure/GCP); **External Secrets Operator (ESO)** reads it and creates the Kubernetes Secret, and keeps it in sync. Git holds only a pointer.
 
 **3.1 Install ESO.**
@@ -208,6 +255,10 @@ kubectl delete secret redis-auth; sleep 20; kubectl get secret redis-auth
 **Expected:** `rotated-<number>` (it arrived after 12 seconds, within the 15 s `refreshInterval`), then `secret "redis-auth" deleted` and the Secret listed again: ESO recreated it within a second (after the `sleep` its age shows about 20 s). Remember M2 6.5: Pods that read the password from env still need a restart. Tools like Reloader, or Argo CD (Day 5), automate that.
 
 ## Exercise 4: OCI Vault with workload identity on OKE (4.2)
+
+**Where:** OKE, whatever your track
+
+*In the story:* the real secret manager: OCI Vault, read by the Pod's own identity, with no key anywhere in the cluster.
 
 The instructor has installed ESO on the OKE cluster, created a ServiceAccount `eso-reader` in your namespace, and added an IAM policy that lets **that ServiceAccount, in that namespace, in this cluster** read secrets in your seat compartment. No API key goes into the cluster.
 
@@ -265,6 +316,12 @@ OCI never deletes vaults or secrets immediately: deletion is scheduled (7 days m
 
 ## Break-fix challenge
 
+**Where:** your track (kind or OKE)
+
+*In the story:* after a rotation, the shop's Secret stops updating, and nobody notices until it matters.
+
+> **On OKE:** drop `-n vault-sim` from the setup line.
+
 ```bash
 kubectl patch externalsecret redis-auth --type json -p '[{"op":"replace","path":"/spec/data/0/remoteRef/key","value":"shop-redis-prod"}]'
 kubectl -n vault-sim create secret generic shop-redis --from-literal=password=after-break --dry-run=client -o yaml | kubectl apply -f -
@@ -278,6 +335,8 @@ The rotated password never arrives. Find out why with `kubectl get externalsecre
 `kubectl get externalsecret` shows `SecretSyncedError`, `READY False`. `describe` only says `UpdateFailed … could not get secret data from provider`; the reason is in the controller's log: `kubectl -n external-secrets logs deploy/external-secrets | grep shop-redis-prod` shows `error processing spec.data[0] (key: shop-redis-prod), err: Secret does not exist`. The Kubernetes Secret keeps its **last good value**: ESO never deletes or blanks a Secret because the source is unreachable, which keeps apps running but hides the failure, so monitor the `Ready` condition. Fix: `kubectl apply -f 03-eso-local.yaml`; `after-break` arrives at once, because the change triggers a sync.
 
 </details>
+
+**Close the ticket (KG-113):** answer both findings: the shop on HTTPS with a certificate that renewed itself (Exercise 2), and the Redis password that reached the cluster from OCI Vault and rotated without a redeploy (Exercises 3 and 4).
 
 ## Clean-up
 
@@ -293,6 +352,8 @@ kubectl get crd -o name | grep -E 'cert-manager.io|external-secrets.io' | xargs 
 rm -f lab-root-ca.crt
 kubectl get crd | grep -cE 'cert-manager|external-secrets'
 ```
+
+> **On OKE:** in context `oke`: `oke-yaml 02-web-tls.yaml | kubectl delete --ignore-not-found -f -`, then `kubectl delete externalsecret redis-auth; kubectl delete secretstore vault-sim; kubectl delete rolebinding eso-reader; kubectl delete role secret-reader`, `kubectl delete issuer selfsigned lab-ca; kubectl delete certificate lab-root-ca` and `kubectl delete secret lab-root-ca shop-redis redis-auth --ignore-not-found`. Keep the ServiceAccount `eso-reader`: the course set it up for Exercise 4. Skip every `helm uninstall`, namespace and CRD line there: cert-manager and ESO on OKE are the class's.
 
 **Expected** (about 20 seconds): `0`. Helm doesn't remove CRDs a chart installed with `crds.enabled`, and deleting CRDs deletes every object of that kind: on a shared cluster, never do this casually.
 

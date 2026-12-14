@@ -3,14 +3,14 @@
 apiVersion: v1
 kind: Namespace
 metadata:
-  name: team-a
+  name: storefront
   labels: {team: a}
 ---
 apiVersion: v1
 kind: ResourceQuota
 metadata:
-  name: team-a-quota
-  namespace: team-a
+  name: storefront-quota
+  namespace: storefront
 spec:
   hard:
     pods: "6"
@@ -23,8 +23,8 @@ spec:
 apiVersion: v1
 kind: LimitRange
 metadata:
-  name: team-a-defaults
-  namespace: team-a
+  name: storefront-defaults
+  namespace: storefront
 spec:
   limits:
   - type: Container

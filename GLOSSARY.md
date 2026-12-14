@@ -3,7 +3,7 @@
 The terms of this course, module by module, in the order each module introduces them. Each term is defined **once**, in the module where you first meet it; later modules list it under "Also used here". The last column names the nearest trap.
 
 - Looking up one word: use the [A-Z index](#index) at the end.
-- Preparing for a module: read its section before the lab (links: `GLOSSARY.md#m1` … `GLOSSARY.md#m20`).
+- Preparing for a module: read its section before the lab (links: `GLOSSARY.md#m01` … `GLOSSARY.md#m20`).
 - Commands, contexts, ports and quick fixes: [CHEATSHEET.md](CHEATSHEET.md).
 
 Versions as on your lab VM (`~/lab/VERSIONS.txt`): Kubernetes 1.36, kind 0.33, Podman 5.8, Helm 4.3, Istio 1.30, Argo CD 3.6, KEDA 2.21, Envoy Gateway 1.10, cert-manager 1.21.
@@ -12,7 +12,7 @@ Versions as on your lab VM (`~/lab/VERSIONS.txt`): Kubernetes 1.36, kind 0.33, P
 
 ## Day 1
 
-<a id="m1"></a>
+<a id="m01"></a>
 ### M1 · Lab platform and Kubernetes architecture
 
 | Term | What it is | Where you meet it in the lab | Don't confuse with |
@@ -43,7 +43,7 @@ Versions as on your lab VM (`~/lab/VERSIONS.txt`): Kubernetes 1.36, kind 0.33, P
 | Helm | The package manager for Kubernetes (Helm 4). M1 uses it to install Metrics Server from a local chart. | `helm upgrade --install metrics-server` | kubectl apply: Helm also keeps a release history (M7) |
 | Metrics Server | Collects CPU and memory from every kubelet and serves them through the `metrics.k8s.io` API. | `kubectl top nodes` | Prometheus: Metrics Server keeps only the latest values, no history |
 
-<a id="m2"></a>
+<a id="m02"></a>
 ### M2 · Images, Pods, Deployments, Services and configuration
 
 | Term | What it is | Where you meet it in the lab | Don't confuse with |
@@ -74,7 +74,7 @@ Versions as on your lab VM (`~/lab/VERSIONS.txt`): Kubernetes 1.36, kind 0.33, P
 | imagePullSecret | A `kubernetes.io/dockerconfigjson` Secret the kubelet uses to pull from a private registry. | `ocir-pull` | A Secret mounted into the app |
 | ImagePullBackOff | The Pod can't pull its image (wrong path or tag, or no pull secret); the kubelet retries with growing delays. | `ImagePullBackOff` | CrashLoopBackOff (M5), where the image runs and then exits |
 
-<a id="m3"></a>
+<a id="m03"></a>
 ### M3 · Probes, requests and limits, QoS, namespaces and quotas
 
 | Term | What it is | Where you meet it in the lab | Don't confuse with |
@@ -95,7 +95,7 @@ Versions as on your lab VM (`~/lab/VERSIONS.txt`): Kubernetes 1.36, kind 0.33, P
 | LimitRange | Default and maximum requests and limits per container in a namespace; fills in what a Pod leaves out. | `kubectl describe limitrange` | ResourceQuota |
 | `exceeded quota` | The API server rejects a create that would go over a ResourceQuota; for Deployments the error appears on the ReplicaSet's events. | `exceeded quota` | Pending: a quota rejection creates no Pod at all |
 
-<a id="m4"></a>
+<a id="m04"></a>
 ### M4 · Distributions: OKE, OCNE and OpenShift basics
 
 | Term | What it is | Where you meet it in the lab | Don't confuse with |
@@ -121,7 +121,7 @@ Also used here: Node (M1), Allocatable (M3), OKE (M2), compartment (M2).
 
 ## Day 2
 
-<a id="m5"></a>
+<a id="m05"></a>
 ### M5 · Pod lifecycle, rollouts, disruption budgets and labels
 
 | Term | What it is | Where you meet it in the lab | Don't confuse with |
@@ -145,7 +145,7 @@ Also used here: Node (M1), Allocatable (M3), OKE (M2), compartment (M2).
 
 Also used here: Deployment and ReplicaSet (M2), readiness probe (M3).
 
-<a id="m6"></a>
+<a id="m06"></a>
 ### M6 · Scheduling: affinity, topology spread, taints, DaemonSets and static Pods
 
 | Term | What it is | Where you meet it in the lab | Don't confuse with |
@@ -167,7 +167,7 @@ Also used here: Deployment and ReplicaSet (M2), readiness probe (M3).
 
 Also used here: DaemonSet and static Pod (M1), Pending (M3), cordon (M5).
 
-<a id="m7"></a>
+<a id="m07"></a>
 ### M7 · Helm basics, the metrics pipeline and the Horizontal Pod Autoscaler
 
 | Term | What it is | Where you meet it in the lab | Don't confuse with |
@@ -187,7 +187,7 @@ Also used here: DaemonSet and static Pod (M1), Pending (M3), cordon (M5).
 
 Also used here: Helm and Metrics Server (M1), resource request (M3).
 
-<a id="m8"></a>
+<a id="m08"></a>
 ### M8 · Event-driven autoscaling with KEDA
 
 | Term | What it is | Where you meet it in the lab | Don't confuse with |
@@ -209,7 +209,7 @@ Also used here: HPA (M7), Deployment (M2).
 
 ## Day 3
 
-<a id="m9"></a>
+<a id="m09"></a>
 ### M9 · Services deep dive and north-south traffic with Gateway API
 
 | Term | What it is | Where you meet it in the lab | Don't confuse with |
@@ -469,11 +469,11 @@ Also used here: image and OCIR (M2), Helm chart (M18), Gitea and Argo CD (M19), 
 **A**  
 [Access mode](#m11) (M11)  
 [Aggregated ClusterRole](#m12) (M12)  
-[Allocatable](#m3) (M3)  
-[anti-affinity](#m6) (M6)  
+[Allocatable](#m03) (M3)  
+[anti-affinity](#m06) (M6)  
 [Apache APISIX](#m15) (M15)  
 [API gateway](#m15) (M15)  
-[API server (kube-apiserver)](#m1) (M1)  
+[API server (kube-apiserver)](#m01) (M1)  
 [ApisixConsumer](#m15) (M15)  
 [APISIX Ingress Controller](#m15) (M15)  
 [ApisixRoute](#m15) (M15)  
@@ -484,119 +484,119 @@ Also used here: image and OCIR (M2), Helm chart (M18), Gitea and Argo CD (M19), 
 [Authentication vs authorization](#m12) (M12)  
 [Authorization code flow (PKCE)](#m14) (M14)  
 [AuthorizationPolicy](#m10) (M10)  
-[Auth token](#m2) (M2)  
+[Auth token](#m02) (M2)  
 [Automated sync](#m19) (M19)  
 [automountServiceAccountToken](#m12) (M12)  
 
 **B**  
 [Bound](#m11) (M11)  
 [Bound ServiceAccount token](#m12) (M12)  
-[BuildConfig](#m4) (M4)  
+[BuildConfig](#m04) (M4)  
 
 **C**  
-[Canary split](#m9) (M9)  
+[Canary split](#m09) (M9)  
 [Catch-up (`lab start mN`)](#m20) (M20)  
 [Certificate](#m13) (M13)  
 [cert-manager](#m13) (M13)  
-[Chart](#m7) (M7)  
+[Chart](#m07) (M7)  
 [Chart.lock](#m18) (M18)  
 [Chart.yaml](#m18) (M18)  
 [Claims](#m14) (M14)  
 [Client](#m14) (M14)  
 [Client certificate user](#m12) (M12)  
-[Cloud controller manager](#m4) (M4)  
-[Cluster add-on](#m4) (M4)  
-[ClusterIP](#m1) (M1)  
+[Cloud controller manager](#m04) (M4)  
+[Cluster add-on](#m04) (M4)  
+[ClusterIP](#m01) (M1)  
 [ClusterIssuer](#m13) (M13)  
 [ClusterRole](#m12) (M12)  
 [ClusterRoleBinding](#m12) (M12)  
 [ClusterSecretStore](#m13) (M13)  
-[Compartment](#m2) (M2)  
-[ConfigMap](#m2) (M2)  
-[Containerfile](#m2) (M2)  
-[Controller-manager](#m1) (M1)  
-[Control plane](#m1) (M1)  
-[cooldownPeriod](#m8) (M8)  
-[Cordon](#m5) (M5)  
-[CoreDNS](#m1) (M1)  
-[CPU throttling](#m3) (M3)  
-[CrashLoopBackOff](#m5) (M5)  
-[Cron scaler](#m8) (M8)  
-[Custom resource (CRD)](#m8) (M8)  
+[Compartment](#m02) (M2)  
+[ConfigMap](#m02) (M2)  
+[Containerfile](#m02) (M2)  
+[Controller-manager](#m01) (M1)  
+[Control plane](#m01) (M1)  
+[cooldownPeriod](#m08) (M8)  
+[Cordon](#m05) (M5)  
+[CoreDNS](#m01) (M1)  
+[CPU throttling](#m03) (M3)  
+[CrashLoopBackOff](#m05) (M5)  
+[Cron scaler](#m08) (M8)  
+[Custom resource (CRD)](#m08) (M8)  
 
 **D**  
-[DaemonSet](#m1) (M1)  
-[DaemonSet rolling update](#m6) (M6)  
+[DaemonSet](#m01) (M1)  
+[DaemonSet rolling update](#m06) (M6)  
 [Default deny](#m12) (M12)  
 [Dependency](#m18) (M18)  
-[Deployment](#m2) (M2)  
+[Deployment](#m02) (M2)  
 [Deploy repository](#m19) (M19)  
 [Deprecated vs removed API](#m16) (M16)  
 [DestinationRule](#m10) (M10)  
-[Developer Sandbox](#m4) (M4)  
-[Distribution](#m4) (M4)  
+[Developer Sandbox](#m04) (M4)  
+[Distribution](#m04) (M4)  
 [DN (distinguished name)](#m14) (M14)  
-[drain](#m5) (M5)  
+[drain](#m05) (M5)  
 [Drain for upgrade](#m16) (M16)  
 [`--dry-run`](#m18) (M18)  
 [Dynamic provisioning](#m11) (M11)  
 
 **E**  
-[emptyDir](#m2) (M2)  
-[EndpointSlice](#m1) (M1)  
-[Enhanced cluster](#m4) (M4)  
-[Envoy Gateway](#m9) (M9)  
+[emptyDir](#m02) (M2)  
+[EndpointSlice](#m01) (M1)  
+[Enhanced cluster](#m04) (M4)  
+[Envoy Gateway](#m09) (M9)  
 [Envoy sidecar](#m10) (M10)  
-[etcd](#m1) (M1)  
-[Eviction](#m5) (M5)  
-[`exceeded quota`](#m3) (M3)  
-[External metrics API](#m8) (M8)  
+[etcd](#m01) (M1)  
+[Eviction](#m05) (M5)  
+[`exceeded quota`](#m03) (M3)  
+[External metrics API](#m08) (M8)  
 [ExternalSecret](#m13) (M13)  
 [External Secrets Operator (ESO)](#m13) (M13)  
-[externalTrafficPolicy](#m9) (M9)  
+[externalTrafficPolicy](#m09) (M9)  
 
 **F**  
 [Fault injection](#m10) (M10)  
-[Flannel](#m4) (M4)  
+[Flannel](#m04) (M4)  
 [Fluent Bit](#m17) (M17)  
 [Front door](#m20) (M20)  
 
 **G**  
-[Gateway](#m9) (M9)  
-[Gateway API](#m9) (M9)  
-[GatewayClass](#m9) (M9)  
+[Gateway](#m09) (M9)  
+[Gateway API](#m09) (M9)  
+[GatewayClass](#m09) (M9)  
 [Gitea](#m19) (M19)  
 [GitOps](#m19) (M19)  
 [`git revert` rollback](#m19) (M19)  
 
 **H**  
-[Headless Service](#m9) (M9)  
+[Headless Service](#m09) (M9)  
 [Health status (`Healthy` / `Progressing` / `Degraded` / `Missing`)](#m19) (M19)  
-[Helm](#m1) (M1)  
+[Helm](#m01) (M1)  
 [`helm lint`](#m18) (M18)  
 [`helm package`](#m18) (M18)  
 [`helm push`](#m18) (M18)  
-[`helm rollback`](#m7) (M7)  
-[`helm template`](#m7) (M7)  
+[`helm rollback`](#m07) (M7)  
+[`helm template`](#m07) (M7)  
 [`helm test`](#m18) (M18)  
 [`_helpers.tpl`](#m18) (M18)  
 [Hook](#m18) (M18)  
-[HorizontalPodAutoscaler (HPA)](#m7) (M7)  
-[HTTPRoute](#m9) (M9)  
+[HorizontalPodAutoscaler (HPA)](#m07) (M7)  
+[HTTPRoute](#m09) (M9)  
 
 **I**  
 [ID token vs access token](#m14) (M14)  
-[IgnoredDuringExecution](#m6) (M6)  
+[IgnoredDuringExecution](#m06) (M6)  
 [ignoreDifferences](#m19) (M19)  
-[Image layer](#m2) (M2)  
-[ImagePullBackOff](#m2) (M2)  
-[imagePullSecret](#m2) (M2)  
-[ImageStream](#m4) (M4)  
-[Immutable ConfigMap](#m2) (M2)  
+[Image layer](#m02) (M2)  
+[ImagePullBackOff](#m02) (M2)  
+[imagePullSecret](#m02) (M2)  
+[ImageStream](#m04) (M4)  
+[Immutable ConfigMap](#m02) (M2)  
 [Impersonation (`--as`)](#m12) (M12)  
 [Ingress](#m15) (M15)  
-[Init container](#m2) (M2)  
-[iptables mode](#m9) (M9)  
+[Init container](#m02) (M2)  
+[iptables mode](#m09) (M9)  
 [Issuer](#m13) (M13)  
 [`istioctl proxy-config`](#m10) (M10)  
 [istiod](#m10) (M10)  
@@ -605,206 +605,206 @@ Also used here: image and OCIR (M2), Helm chart (M18), Gitea and Argo CD (M19), 
 [JWT](#m14) (M14)  
 
 **K**  
-[KEDA](#m8) (M8)  
+[KEDA](#m08) (M8)  
 [key-auth](#m15) (M15)  
 [Keycloak](#m14) (M14)  
-[kind](#m1) (M1)  
-[`kind-lab`](#m1) (M1)  
+[kind](#m01) (M1)  
+[`kind-lab`](#m01) (M1)  
 [kubeadm](#m16) (M16)  
 [`kubeadm upgrade apply`](#m16) (M16)  
 [`kubectl auth can-i`](#m12) (M12)  
-[kubectl context](#m1) (M1)  
+[kubectl context](#m01) (M1)  
 [`kubectl convert`](#m16) (M16)  
 [`kubectl logs` with labels](#m17) (M17)  
-[`kubectl top`](#m7) (M7)  
-[kubelet](#m1) (M1)  
-[kube-proxy](#m1) (M1)  
+[`kubectl top`](#m07) (M7)  
+[kubelet](#m01) (M1)  
+[kube-proxy](#m01) (M1)  
 
 **L**  
 [Lab CA](#m13) (M13)  
-[Label](#m5) (M5)  
-[Label selector](#m5) (M5)  
-[Lab VM](#m1) (M1)  
+[Label](#m05) (M5)  
+[Label selector](#m05) (M5)  
+[Lab VM](#m01) (M1)  
 [LDAP](#m14) (M14)  
 [limit-count](#m15) (M15)  
-[LimitRange](#m3) (M3)  
-[Liveness probe](#m3) (M3)  
+[LimitRange](#m03) (M3)  
+[Liveness probe](#m03) (M3)  
 [Local volume pinning](#m11) (M11)  
 [Log rotation](#m17) (M17)  
 [Logs, metrics, traces](#m17) (M17)  
 
 **M**  
-[Managed control plane](#m4) (M4)  
-[maxSkew](#m6) (M6)  
-[Metrics pipeline](#m7) (M7)  
-[Metrics Server](#m1) (M1)  
+[Managed control plane](#m04) (M4)  
+[maxSkew](#m06) (M6)  
+[Metrics pipeline](#m07) (M7)  
+[Metrics Server](#m01) (M1)  
 [Minor vs patch version](#m16) (M16)  
-[minReadySeconds](#m5) (M5)  
-[mirror Pod](#m1) (M1)  
+[minReadySeconds](#m05) (M5)  
+[mirror Pod](#m01) (M1)  
 [mTLS](#m10) (M10)  
 
 **N**  
 [named template](#m18) (M18)  
-[Namespace](#m3) (M3)  
-[Native sidecar](#m2) (M2)  
+[Namespace](#m03) (M3)  
+[Native sidecar](#m02) (M2)  
 [NetworkPolicy](#m12) (M12)  
 [`nindent`](#m18) (M18)  
-[Node](#m1) (M1)  
+[Node](#m01) (M1)  
 [`node`](#m16) (M16)  
-[Node affinity](#m6) (M6)  
+[Node affinity](#m06) (M6)  
 [Node agent](#m17) (M17)  
 [node cycling](#m16) (M16)  
 [Node log files](#m17) (M17)  
-[Node pool](#m4) (M4)  
-[NodePort](#m9) (M9)  
-[NodePort host ports ≥ 30000](#m1) (M1)  
-[nodeSelector](#m6) (M6)  
-[NoExecute](#m6) (M6)  
-[North-south vs east-west](#m9) (M9)  
+[Node pool](#m04) (M4)  
+[NodePort](#m09) (M9)  
+[NodePort host ports ≥ 30000](#m01) (M1)  
+[nodeSelector](#m06) (M6)  
+[NoExecute](#m06) (M6)  
+[North-south vs east-west](#m09) (M9)  
 
 **O**  
-[`oc`](#m4) (M4)  
-[OCI API signing key](#m2) (M2)  
+[`oc`](#m04) (M4)  
+[OCI API signing key](#m02) (M2)  
 [OCI Block Volume](#m11) (M11)  
-[OCI image](#m2) (M2)  
+[OCI image](#m02) (M2)  
 [OCI Logging](#m17) (M17)  
-[OCI Network Load Balancer](#m9) (M9)  
-[OCIR](#m2) (M2)  
+[OCI Network Load Balancer](#m09) (M9)  
+[OCIR](#m02) (M2)  
 [OCI Vault](#m13) (M13)  
-[OCNE](#m4) (M4)  
+[OCNE](#m04) (M4)  
 [OIDC (OpenID Connect)](#m14) (M14)  
-[OKE](#m2) (M2)  
-[`oke` context](#m2) (M2)  
+[OKE](#m02) (M2)  
+[`oke` context](#m02) (M2)  
 [OKE node pool upgrade](#m16) (M16)  
-[OOMKilled](#m3) (M3)  
+[OOMKilled](#m03) (M3)  
 [openid-connect plugin](#m15) (M15)  
 [OpenLDAP](#m14) (M14)  
-[OpenShift](#m4) (M4)  
-[Operator](#m8) (M8)  
+[OpenShift](#m04) (M4)  
+[Operator](#m08) (M8)  
 [Ordered start](#m11) (M11)  
-[Orphan Pod](#m5) (M5)  
-[Owner reference](#m1) (M1)  
+[Orphan Pod](#m05) (M5)  
+[Owner reference](#m01) (M1)  
 
 **P**  
 [PeerAuthentication (`STRICT` / `PERMISSIVE`)](#m10) (M10)  
-[Pending](#m3) (M3)  
+[Pending](#m03) (M3)  
 [PersistentVolumeClaim (PVC)](#m11) (M11)  
 [PersistentVolume (PV)](#m11) (M11)  
 [Platform](#m20) (M20)  
 [Plugin](#m15) (M15)  
 [pluto](#m16) (M16)  
-[Pod](#m2) (M2)  
-[Pod affinity](#m6) (M6)  
-[Pod CIDR](#m1) (M1)  
-[Pod conditions](#m5) (M5)  
-[PodDisruptionBudget (PDB)](#m5) (M5)  
-[Pod phase](#m5) (M5)  
-[pollingInterval](#m8) (M8)  
-[Preemption](#m6) (M6)  
+[Pod](#m02) (M2)  
+[Pod affinity](#m06) (M6)  
+[Pod CIDR](#m01) (M1)  
+[Pod conditions](#m05) (M5)  
+[PodDisruptionBudget (PDB)](#m05) (M5)  
+[Pod phase](#m05) (M5)  
+[pollingInterval](#m08) (M8)  
+[Preemption](#m06) (M6)  
 [`--prefix`](#m17) (M17)  
-[preStop hook](#m5) (M5)  
+[preStop hook](#m05) (M5)  
 [`--previous`](#m17) (M17)  
-[PriorityClass](#m6) (M6)  
-[progressDeadlineSeconds](#m5) (M5)  
-[Project](#m4) (M4)  
+[PriorityClass](#m06) (M6)  
+[progressDeadlineSeconds](#m05) (M5)  
+[Project](#m04) (M4)  
 [Projected token volume](#m12) (M12)  
 [Prune](#m19) (M19)  
 
 **Q**  
-[QoS class](#m3) (M3)  
+[QoS class](#m03) (M3)  
 
 **R**  
-[Readiness probe](#m3) (M3)  
-[Ready vs Running](#m3) (M3)  
+[Readiness probe](#m03) (M3)  
+[Ready vs Running](#m03) (M3)  
 [Realm](#m14) (M14)  
 [Reclaim policy](#m11) (M11)  
-[Reconciliation loop](#m1) (M1)  
-[Recreate strategy](#m5) (M5)  
+[Reconciliation loop](#m01) (M1)  
+[Recreate strategy](#m05) (M5)  
 [Refresh](#m19) (M19)  
 [refreshInterval](#m13) (M13)  
-[Release](#m7) (M7)  
+[Release](#m07) (M7)  
 [`.Release`](#m18) (M18)  
 [Release as a commit](#m20) (M20)  
-[Release Secret](#m7) (M7)  
+[Release Secret](#m07) (M7)  
 [renewBefore](#m13) (M13)  
-[ReplicaSet](#m2) (M2)  
-[Resource limit](#m3) (M3)  
-[ResourceQuota](#m3) (M3)  
-[Resource request](#m3) (M3)  
-[resume](#m5) (M5)  
+[ReplicaSet](#m02) (M2)  
+[Resource limit](#m03) (M3)  
+[ResourceQuota](#m03) (M3)  
+[Resource request](#m03) (M3)  
+[resume](#m05) (M5)  
 [Retries](#m10) (M10)  
-[Revision](#m7) (M7)  
+[Revision](#m07) (M7)  
 [Role](#m12) (M12)  
 [RoleBinding](#m12) (M12)  
-[rollback](#m2) (M2)  
-[Rolling update](#m5) (M5)  
-[Rollout](#m2) (M2)  
-[Rollout pause](#m5) (M5)  
-[Rootless Podman](#m1) (M1)  
-[Route](#m4) (M4)  
+[rollback](#m02) (M2)  
+[Rolling update](#m05) (M5)  
+[Rollout](#m02) (M2)  
+[Rollout pause](#m05) (M5)  
+[Rootless Podman](#m01) (M1)  
+[Route](#m04) (M4)  
 
 **S**  
-[ScaledJob](#m8) (M8)  
-[ScaledObject](#m8) (M8)  
-[Scale-down stabilization](#m7) (M7)  
-[scaler](#m8) (M8)  
-[Scale to zero](#m8) (M8)  
-[SCC (`restricted-v2`)](#m4) (M4)  
-[Scheduler (kube-scheduler)](#m1) (M1)  
-[Seat number (`$NN`)](#m2) (M2)  
-[Secret](#m2) (M2)  
+[ScaledJob](#m08) (M8)  
+[ScaledObject](#m08) (M8)  
+[Scale-down stabilization](#m07) (M7)  
+[scaler](#m08) (M8)  
+[Scale to zero](#m08) (M8)  
+[SCC (`restricted-v2`)](#m04) (M4)  
+[Scheduler (kube-scheduler)](#m01) (M1)  
+[Seat number (`$NN`)](#m02) (M2)  
+[Secret](#m02) (M2)  
 [SecretStore](#m13) (M13)  
 [Self-heal](#m19) (M19)  
 [Server-side dry run](#m16) (M16)  
-[Service](#m1) (M1)  
+[Service](#m01) (M1)  
 [ServiceAccount](#m12) (M12)  
 [Service mesh](#m10) (M10)  
-[Service types](#m2) (M2)  
+[Service types](#m02) (M2)  
 [Sidecar injection](#m10) (M10)  
-[SIGTERM and grace period](#m5) (M5)  
+[SIGTERM and grace period](#m05) (M5)  
 [`--since`](#m17) (M17)  
 [SPIFFE identity](#m10) (M10)  
-[SSH tunnel to localhost:13389](#m1) (M1)  
-[Startup probe](#m3) (M3)  
+[SSH tunnel to localhost:13389](#m01) (M1)  
+[Startup probe](#m03) (M3)  
 [StatefulSet](#m11) (M11)  
-[Static Pod](#m1) (M1)  
+[Static Pod](#m01) (M1)  
 [stderr logging](#m17) (M17)  
 [stdout](#m17) (M17)  
-[StorageClass](#m4) (M4)  
+[StorageClass](#m04) (M4)  
 [Structured logs (JSON)](#m17) (M17)  
 [Subset](#m10) (M10)  
 [`Synced` and `Healthy` but broken](#m20) (M20)  
 [Sync status (`Synced` / `OutOfSync`)](#m19) (M19)  
 
 **T**  
-[Taint](#m6) (M6)  
-[targetPort](#m2) (M2)  
-[Target utilization](#m7) (M7)  
+[Taint](#m06) (M6)  
+[targetPort](#m02) (M2)  
+[Target utilization](#m07) (M7)  
 [Template](#m18) (M18)  
-[Tenancy namespace](#m2) (M2)  
-[The `lab` command](#m1) (M1)  
+[Tenancy namespace](#m02) (M2)  
+[The `lab` command](#m01) (M1)  
 [Timeout](#m10) (M10)  
 [`--timestamps`](#m17) (M17)  
 [TLS Secret](#m13) (M13)  
-[Toleration](#m6) (M6)  
-[topologyKey](#m6) (M6)  
-[Topology spread constraint](#m6) (M6)  
+[Toleration](#m06) (M6)  
+[topologyKey](#m06) (M6)  
+[Topology spread constraint](#m06) (M6)  
 [`toYaml`](#m18) (M18)  
-[trafficDistribution](#m9) (M9)  
-[Trigger](#m8) (M8)  
-[TriggerAuthentication](#m8) (M8)  
+[trafficDistribution](#m09) (M9)  
+[Trigger](#m08) (M8)  
+[TriggerAuthentication](#m08) (M8)  
 
 **U**  
 [Uncordon](#m16) (M16)  
-[Untolerated taint](#m6) (M6)  
+[Untolerated taint](#m06) (M6)  
 [User federation](#m14) (M14)  
 
 **V**  
-[Values](#m7) (M7)  
+[Values](#m07) (M7)  
 [`.Values`](#m18) (M18)  
 [Values precedence](#m18) (M18)  
 [values.schema.json](#m18) (M18)  
-[VCN-native pod networking](#m4) (M4)  
+[VCN-native pod networking](#m04) (M4)  
 [Version skew policy](#m16) (M16)  
 [`version` vs `appVersion`](#m18) (M18)  
 [VirtualService](#m10) (M10)  
@@ -812,7 +812,7 @@ Also used here: image and OCIR (M2), Helm chart (M18), Gitea and Argo CD (M19), 
 
 **W**  
 [WaitForFirstConsumer](#m11) (M11)  
-[whenUnsatisfiable](#m6) (M6)  
+[whenUnsatisfiable](#m06) (M6)  
 [Workload identity](#m13) (M13)  
 
 **X**  

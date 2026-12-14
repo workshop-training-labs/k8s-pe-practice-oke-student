@@ -2,9 +2,15 @@
 
 Outline topics 1.4 and 1.6 to 1.9. You build the course's demo app into an image, run it in kind as a Pod, a Deployment and a two-tier app with Redis, configure it with a ConfigMap and a Secret, then push it to OCIR and run it on OKE.
 
+> **Ticket KG-102** · from: the developers
+>
+> "The shop runs on a laptop. Make it run in Kubernetes, with its database and settings, and then in our cloud."
+>
+> **Done when:** the shop runs on kind with Redis, a ConfigMap and a Secret, and its image is in OCIR and running on OKE (Exercises 5-9).
+
 **Time:** about 3.5 hours (Exercises 1 to 7 on kind: 2.5 hours; Exercises 8 and 9 on OKE: 1 hour).
 
-Key terms: [GLOSSARY.md#m2](../GLOSSARY.md#m2)
+Key terms: [GLOSSARY.md#m02](../GLOSSARY.md#m02)
 
 **You need:** M1 done, and your sign-in slip (seat number, OCI user name, password) for Exercises 8 and 9.
 
@@ -15,12 +21,30 @@ Key terms: [GLOSSARY.md#m2](../GLOSSARY.md#m2)
 ```bash
 lab status                         # cluster 'lab' with 4 of 4 nodes Ready? If it says none: lab cluster
 echo $NN                           # your seat number, saved in M1 (empty? see M1 "Before you start", step 4)
-cp -r ~/lab/course/m2 ~/lab/work/ && cd ~/lab/work/m2
+cp -r ~/lab/course/m02 ~/lab/work/ && cd ~/lab/work/m02
 ```
 
 **Why copy?** `~/lab/course` is the course's read-only copy; if the instructor announces a fix, `lab update` refreshes it. Your own edits live in `~/lab/work`, so an update never touches them.
 
+> **Your track in this module:** Exercise 1: your track · Exercise 2: your track · Exercise 3: your track · Exercise 4: your track · Exercise 5: your track · Exercise 6: your track · Exercise 7: your track · Exercise 8: **OKE** · Exercise 9: **OKE**.
+> OKE track: do Exercise 1 in full (including 1.5), then Exercises 8 and 9, then Exercises 2 to 7 on OKE (Exercise 1 says how). Exercises 2 to 7 then run in context `oke`.
+
 ## Exercise 1: Build the web image with Podman (1.4)
+
+**Where:** your track (kind or OKE)
+
+*In the story:* the developers' ticket starts here: the shop only runs on a laptop. First, put it in an image.
+
+> **OKE track:** do all of Exercise 1, including 1.5: your kind cluster needs the image for the exercises marked "kind". Then do **Exercises 8 and 9** (connect to OKE, push to OCIR) and come back to Exercise 2. From then on, work in context `oke` for every exercise marked "your track", and add the course helper to your path once:
+>
+> ```bash
+> echo 'export PATH=$PATH:~/lab/course/lib' >> ~/.bashrc && source ~/.bashrc
+> oke-yaml --help
+> ```
+>
+> `oke-yaml` prints a lab manifest ready for OKE: your OCIR image instead of `localhost/web`, the class mirror in OCIR for other images, your namespace, the `ocir-pull` Secret, RoleBindings that name your ServiceAccounts in your namespace, and no fixed node ports (on a shared cluster each port number can be used only once). The guides then say:
+> - `kubectl apply -f X.yaml` → `oke-yaml X.yaml | kubectl apply -f -`
+> - an image name on the command line, such as `localhost/web:1.1` → `$(oke-yaml --image localhost/web:1.1)`
 
 **1.1 Read the Containerfile.**
 
@@ -87,10 +111,19 @@ podman exec lab-worker crictl images | grep web
 
 ## Exercise 2: Your first Pod, and the kubectl you'll use all week (1.6)
 
+**Where:** your track (kind or OKE)
+
+*In the story:* run the shop's image in Kubernetes, and learn the commands you'll use all week.
+
+> **On OKE:**
+> - Apply: `oke-yaml 01-pod.yaml | kubectl apply -f -`.
+> - Node names are OKE's (`10.0.x.x`), not `lab-worker*`, and Pod IPs come from OKE's pod network.
+> - `kubectl run test`: use `--image=$(oke-yaml --image localhost/web:1.0)`.
+
 **2.1 Create the Pod.**
 
 ```bash
-cd ~/lab/work/m2
+cd ~/lab/work/m02
 cat 01-pod.yaml
 kubectl apply -f 01-pod.yaml
 kubectl get pods -o wide -w          # Ctrl+C once it shows Running
@@ -141,6 +174,12 @@ kubectl get pods
 
 ## Exercise 3: One Pod, three containers (1.6)
 
+**Where:** your track (kind or OKE)
+
+*In the story:* some parts of the shop belong together in one Pod; most don't.
+
+> **On OKE:** `oke-yaml 02-pod-multi.yaml | kubectl apply -f -`, then `kubectl get pod web-multi -w` as below.
+
 **3.1 Read it, then apply it and watch.**
 
 ```bash
@@ -179,6 +218,15 @@ kubectl delete pod web-multi
 
 ## Exercise 4: Deployments, self-healing and rollouts (1.7)
 
+**Where:** your track (kind or OKE)
+
+*In the story:* a crashed shop restarts by itself, and a new version rolls out without anyone logging in to a server.
+
+> **On OKE:**
+> - Create: `kubectl create deployment hello --image=localhost/web:1.0 --replicas=3 --dry-run=client -o yaml | oke-yaml - | kubectl apply -f -`.
+> - For 1.1, push instead of `kind load`: `podman tag localhost/web:1.1 $(oke-yaml --image localhost/web:1.1) && podman push $(oke-yaml --image localhost/web:1.1)`.
+> - Every `kubectl set image ... web=localhost/web:X` becomes `web=$(oke-yaml --image localhost/web:X)`.
+
 **4.1 Create a Deployment and follow the owners.**
 
 ```bash
@@ -216,7 +264,7 @@ cd ~/lab/course/app/web
 podman build -t localhost/web:1.1 --build-arg VERSION=1.1 .   # fast: layers are cached
 podman images localhost/web                 # 1.0 and 1.1: different IMAGE IDs
 rm -f /tmp/web-1.1.tar && podman save localhost/web:1.1 -o /tmp/web-1.1.tar && kind load image-archive /tmp/web-1.1.tar --name lab
-cd ~/lab/work/m2
+cd ~/lab/work/m02
 
 kubectl set image deployment/hello web=localhost/web:1.1
 kubectl rollout status deployment/hello
@@ -251,6 +299,16 @@ kubectl delete deployment hello
 ```
 
 ## Exercise 5: A two-tier app with Services (1.8)
+
+**Where:** your track (kind or OKE)
+
+*In the story:* the shop and its Redis find each other by name, and customers reach the shop from outside.
+
+> **On OKE:**
+> - Apply: `oke-yaml 04-redis.yaml 05-web-config.yaml 06-web.yaml | kubectl apply -f -`.
+> - OKE's nodes are on a private network, so `localhost:30080` (kind's port) doesn't reach them. Run `kubectl port-forward svc/web 8081:80 &` once, and use **`localhost:8081`** wherever this module says `localhost:30080` (also in Chrome). Stop it with `kill %1` when you finish Exercise 7.
+> - The curl Pod (5.4): `--image=$(oke-yaml --image docker.io/curlimages/curl:latest)`, and `web.default.svc` becomes `web.student$NN.svc`.
+> - The LoadBalancer Service (`web-lb`) is real on OKE: OCI creates a load balancer and `EXTERNAL-IP` changes from `<pending>` to a public IP in 1-2 minutes. It costs money and your namespace may have only one, so delete it as soon as you've seen the IP, as below.
 
 **5.1 Create the Redis password, then the app.**
 
@@ -319,6 +377,12 @@ Keep `web`, `redis` and `web-config` running: Exercises 6 and 7 use them.
 
 ## Exercise 6: Secrets, and what they do and don't protect (1.9)
 
+**Where:** your track (kind or OKE)
+
+*In the story:* the Redis password leaves the code. Know what a Secret protects, and what it doesn't.
+
+> **On OKE:** everything except step 6.3 (reading etcd). On OKE the control plane, and etcd with it, is managed by Oracle and not reachable: read 6.3 and do it on kind if you want to see it. Use `localhost:8081` for `localhost:30080`; the port-forward from Exercise 5 must still run.
+
 **6.1 A Secret is encoded, not encrypted.**
 
 ```bash
@@ -378,6 +442,12 @@ curl -s localhost:30080/api/info | jq '{hits, redis_error}'
 
 ## Exercise 7: ConfigMaps, env vs files, and when changes arrive (1.9)
 
+**Where:** your track (kind or OKE)
+
+*In the story:* the shop's settings change without a new image.
+
+> **On OKE:** as written, with `localhost:8081` for `localhost:30080` and the port-forward from Exercise 5 still running (`jobs` shows it; if not, start it again).
+
 **7.1 See the current config.**
 
 ```bash
@@ -433,6 +503,10 @@ kubectl delete secret redis-auth
 ```
 
 ## Exercise 8: Connect to OCI and the shared OKE cluster
+
+**Where:** OKE, whatever your track
+
+*In the story:* the second half of the ticket: our cloud. Connect to the shared OKE cluster.
 
 Until now everything ran on your own kind cluster. From here you also work on the class's shared OKE cluster in Hyderabad, in your own namespace `student$NN`.
 
@@ -521,6 +595,12 @@ Every `kubectl` call against OKE runs `oci ce cluster generate-token` to get a s
 
 ## Exercise 9: Push to OCIR and run on OKE (1.4, 1.7)
 
+**Where:** OKE, whatever your track
+
+*In the story:* the shop's image goes to the company registry, and the shop runs on OKE.
+
+> **OKE track:** in 9.8, skip `kubectl config use-context kind-lab`: stay on `oke` and go back to Exercise 2.
+
 **9.1 Set the registry details.**
 
 ```bash
@@ -571,7 +651,7 @@ kubectl --context oke create secret generic ocir-pull \
 **9.6 Deploy.**
 
 ```bash
-cd ~/lab/work/m2
+cd ~/lab/work/m02
 sed -e "s#<REGISTRY>#$REG/$NS#" -e "s#<NN>#$NN#" oke/web-oke.yaml > oke/web-oke.mine.yaml
 grep image: oke/web-oke.mine.yaml
 kubectl --context oke apply -f oke/web-oke.mine.yaml
@@ -614,6 +694,8 @@ kubectl config use-context kind-lab
 
 Keep `localhost/web:1.0` in kind, the OCIR repository and the `ocir-pull` Secret: later modules start from them.
 
+**Close the ticket (KG-102):** show the developers the shop answering on kind with its Redis (Exercise 5), and the same image, pulled from OCIR, answering on OKE (Exercise 9).
+
 ## Troubleshooting
 
 | Symptom | Likely cause | Fix |
@@ -623,7 +705,7 @@ Keep `localhost/web:1.0` in kind, the OCIR repository and the `ocir-pull` Secret
 | Pod on kind: `ErrImagePull` for `localhost/web:x` | image not loaded into kind, or `imagePullPolicy: Always` | `podman save` + `kind load image-archive` (Ex 1.5); keep `IfNotPresent` |
 | kind was recreated and the web image is gone | `lab cluster` loads only the pre-pulled images | load `localhost/web:1.0` (and 1.1) again |
 | http://localhost:30080 refuses the connection | `web-nodeport` missing, or Pods not Ready | `kubectl get svc web-nodeport`; `kubectl get pods -l app=web` |
-| `/api/info` returns `Internal Server Error`; `kubectl logs` shows `invalid literal for int() ... 'tcp://10.96...:6379'` | Kubernetes injects `REDIS_PORT=tcp://<ClusterIP>:6379` into every Pod because a Service is named `redis` (service links), and an old copy of `06-web.yaml` or of the app doesn't override it | `lab update`, copy `m2/06-web.yaml` again (it sets `REDIS_PORT: "6379"`), rebuild and reload `localhost/web:1.0`, then `kubectl apply -f 06-web.yaml` |
+| `/api/info` returns `Internal Server Error`; `kubectl logs` shows `invalid literal for int() ... 'tcp://10.96...:6379'` | Kubernetes injects `REDIS_PORT=tcp://<ClusterIP>:6379` into every Pod because a Service is named `redis` (service links), and an old copy of `06-web.yaml` or of the app doesn't override it | `lab update`, copy `m02/06-web.yaml` again (it sets `REDIS_PORT: "6379"`), rebuild and reload `localhost/web:1.0`, then `kubectl apply -f 06-web.yaml` |
 | Page shows `Redis unavailable: AuthenticationError` | Secret changed, web not restarted | `kubectl rollout restart deployment/web` |
 | Greeting doesn't change after editing the ConfigMap | still within the sync delay, or a `subPath` mount | wait 2 minutes; check `kubectl exec deploy/web -- cat /etc/web/greeting.txt` |
 | `TypeError: Password was not given but private key is encrypted` | the key was made with a passphrase in 8.1 | make a new key with the re-key recipe below, typing `N/A` at both prompts |

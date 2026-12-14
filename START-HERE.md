@@ -1,6 +1,8 @@
 # Start here · Day 1, first 15 minutes
 
-Welcome to **Kubernetes Platform Engineering** (7-11 December 2026). Do these two things at the start of Day 1, before Module 1. Your instructor gives you a slip with your seat details (lab VM address, seat name, OCI compartment) and the shared SSH key.
+Welcome to **Kubernetes Platform Engineering** (7-11 December 2026). Do these things at the start of Day 1, before Module 1. Your instructor gives you a slip with your seat details (lab VM address, seat name, OCI compartment) and the shared SSH key.
+
+**The story:** this week you are the new **platform team of Kestrel Goods**, a made-up online shop. The shop is the course app (a web tier and Redis, later PostgreSQL). Every module starts with a **ticket** from someone in the company, and the exercises are how you close it. By Friday the shop runs on the platform you built: from Git, through a gateway, with sign-in, logs and autoscaling.
 
 ## 1. Connect to your lab VM (5 minutes)
 
@@ -26,6 +28,10 @@ On Day 1 we compare Kubernetes distributions, including **Red Hat OpenShift** (M
 
 Do this on your own laptop or on the lab VM's desktop (Chrome is installed there). If verification fails (for example, the code doesn't arrive), tell the instructor: we'll sort it out before Module 4.
 
+## 3. Your track: kind or OKE (1 minute)
+
+Your seat card says your **track**. On the **kind** track you work on your own kind cluster; on the **OKE** track you work on the shared OKE cluster from Module 2 on. Some exercises need a whole cluster and run on kind for everyone; a few exist only on OCI and run on OKE for everyone. Every exercise starts with a **Where:** line that tells you which. The [cheat sheet](CHEATSHEET.md), section 3, explains the lines. You can switch to kind at any time; to switch to OKE, ask the instructor.
+
 ## Then
 
-Keep the [cheat sheet](CHEATSHEET.md) ([PDF](CHEATSHEET.pdf)) open all week; look up any unfamiliar term in the [glossary](GLOSSARY.md). Optional viewer: **Headlamp** on your desktop (Applications → Development) shows your clusters graphically; the exercises use `kubectl`, and the cheat sheet section 7 says how to see your namespace on OKE. **Freelens** (also under Applications → Development, or the desktop icon) is a richer desktop UI that reads the same kubeconfig; the guides still use `kubectl`. Then open the [course guides](README.md) and start with [Module 1](m1/README.md).
+Keep the [cheat sheet](CHEATSHEET.md) ([PDF](CHEATSHEET.pdf)) open all week; look up any unfamiliar term in the [glossary](GLOSSARY.md). Optional viewer: **Headlamp** on your desktop (Applications → Development) shows your clusters graphically; the exercises use `kubectl`, and the cheat sheet section 7 says how to see your namespace on OKE. **Freelens** (also under Applications → Development, or the desktop icon) is a richer desktop UI that reads the same kubeconfig; the guides still use `kubectl`. Then open the [course guides](README.md) and start with [Module 1](m01/README.md).

@@ -1,18 +1,18 @@
 # M12 Ex 4 - a Pod that talks to the API server with its own ServiceAccount token.
 apiVersion: v1
 kind: ServiceAccount
-metadata: {name: inspector, namespace: team-a}
+metadata: {name: inspector, namespace: storefront}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
-metadata: {name: inspector-view, namespace: team-a}
+metadata: {name: inspector-view, namespace: storefront}
 subjects:
-- {kind: ServiceAccount, name: inspector, namespace: team-a}
+- {kind: ServiceAccount, name: inspector, namespace: storefront}
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: view}   # reuse a built-in ClusterRole, in one namespace
 ---
 apiVersion: v1
 kind: Pod
-metadata: {name: inspector, namespace: team-a}
+metadata: {name: inspector, namespace: storefront}
 spec:
   serviceAccountName: inspector
   containers:

@@ -2,6 +2,12 @@
 
 Outline topic 5.2. In M7 you *installed* other people's charts. Now you write one: the Day 1 two-tier shop (web + Redis) becomes a chart with templates, helpers, environment values, a schema, a hook and a test. You install it twice on kind (dev and prod), roll it back, then push it to OCIR as an OCI artifact and install it from there on OKE.
 
+> **Ticket KG-118** · from: the other teams
+>
+> "We want to install the shop ourselves, in dev and prod, without copying YAML around."
+>
+> **Done when:** the shop is a Helm chart with values per environment, a test and a rollback, stored in OCIR (Exercises 2-6).
+
 **Time:** about 1 hour 45 minutes.
 
 Key terms: [GLOSSARY.md#m18](../GLOSSARY.md#m18)
@@ -20,7 +26,13 @@ mkdir -p ~/lab/work/m18 && cd ~/lab/work/m18
 
 **What a chart is.** A directory with a `Chart.yaml` (name and versions), a `values.yaml` (the knobs, with defaults) and `templates/` (Kubernetes YAML with Go-template placeholders). `helm install` renders the templates with the values and applies the result as one **release**, with a revision number you can upgrade and roll back. The same chart serves dev, prod and OKE: only the values change.
 
+> **Your track in this module:** Exercise 1: your track · Exercise 2: your track · Exercise 3: your track · Exercise 4: your track · Exercise 5: your track · Exercise 6: **OKE** · Break-fix challenge: your track.
+
 ## Exercise 1: What `helm create` gives you
+
+**Where:** your track (kind or OKE)
+
+*In the story:* other teams want to install the shop themselves. Start from what Helm gives every new chart.
 
 ```bash
 helm create demo
@@ -71,6 +83,24 @@ rm -rf demo
 ```
 
 ## Exercise 2: Write the shop chart
+
+**Where:** your track (kind or OKE)
+
+*In the story:* write the shop's chart once, so nobody copies YAML again.
+
+> **On OKE:** you have one namespace, so the two environments become two **releases** in it: `shop-dev` and `shop-prod`. Skip `create namespace shop-dev`. Make a values file with your OCIR image, the mirrored Redis and the pull secret:
+>
+> ```bash
+> W=$(oke-yaml --image localhost/web:1.0)
+> cat > oke-values.yaml <<EOF
+> web: {image: {repository: ${W%:1.0}}}
+> redis: {image: $(oke-yaml --image docker.io/library/redis:7)}
+> imagePullSecrets: [{name: ocir-pull}]
+> EOF
+> helm install shop-dev ./shop -f oke-values.yaml --dry-run=server | head -20
+> ```
+>
+> The hook and test images (`busybox`, `curl`) come from Docker Hub as written.
 
 **2.1 Chart.yaml and values.yaml.**
 
@@ -212,6 +242,19 @@ Three levels of checking: `lint` finds chart mistakes, `template` shows the YAML
 
 ## Exercise 3: Values for each environment
 
+**Where:** your track (kind or OKE)
+
+*In the story:* one chart, two environments: dev small and cheap, prod bigger, only the values differ.
+
+> **On OKE:**
+> ```bash
+> helm install shop-dev ./shop -f shop/values-dev.yaml -f oke-values.yaml
+> helm install shop-prod ./shop -f shop/values-prod.yaml -f oke-values.yaml
+> kubectl rollout status deploy/shop-dev-web && kubectl rollout status deploy/shop-prod-web
+> ```
+>
+> Object names start with the release name: `shop-web` is `shop-dev-web` or `shop-prod-web`, and in the `--raw` URL write `namespaces/student$NN/services/shop-dev-web:80`. This is why the chart builds every name from `.Release.Name`: two releases can share a namespace.
+
 **3.1 Two value files.**
 
 ```bash
@@ -287,6 +330,12 @@ One chart, two releases, both named `shop`, in different namespaces. Each got it
 
 ## Exercise 4: Upgrades, hooks, tests and rollback
 
+**Where:** your track (kind or OKE)
+
+*In the story:* releases the other teams can trust: a migration before every upgrade, a test after, and a way back.
+
+> **On OKE:** use release `shop-dev` and no `-n`: for example `helm upgrade shop-dev ./shop -f shop/values-dev.yaml -f oke-values.yaml --set web.title="Shop (dev v2)"`, `helm test shop-dev`, `helm rollback shop-dev 1`. Objects: `shop-dev-redis`, `shop-dev-web`.
+
 **4.1 Upgrade with a new title, and watch the hook.**
 
 ```bash
@@ -351,6 +400,10 @@ A rollback is a new revision (3) with revision 1's manifests. Helm keeps each re
 
 ## Exercise 5: Dependencies, read in a real chart
 
+**Where:** your track (kind or OKE)
+
+*In the story:* how the real charts you installed this week are built.
+
 ```bash
 helm show chart ~/lab/charts/argo-cd-*.tgz | grep -A4 '^dependencies'
 ```
@@ -368,6 +421,10 @@ dependencies:
 A chart can depend on other charts, each switched on by a `condition` value. `helm dependency update` downloads them into `charts/` and pins them in `Chart.lock`. Our chart keeps Redis as its own template instead: a dependency is worth it when someone else maintains the subchart. You'll install this Argo CD chart in M19.
 
 ## Exercise 6: Push to OCIR, install on OKE
+
+**Where:** OKE, whatever your track
+
+*In the story:* publish the chart where every team can install it: OCIR, next to the image.
 
 **6.1 Package.**
 
@@ -455,6 +512,12 @@ The chart, the image and the pull Secret all come from OCIR. `--no-hooks` and `r
 
 ## Break-fix challenge
 
+**Where:** your track (kind or OKE)
+
+*In the story:* a team's upgrade fails, and the release is stuck.
+
+> **On OKE:** use release `shop-dev`, add `-f oke-values.yaml`, and drop `-n shop-dev`.
+
 ```bash
 sed -i '0,/nindent 8/s//nindent 4/' shop/templates/web-deployment.yaml
 helm upgrade shop ./shop -n shop-dev -f shop/values-dev.yaml
@@ -490,6 +553,8 @@ The selector labels are indented 4 instead of 8, so they land at the wrong level
 
 </details>
 
+**Close the ticket (KG-118):** give the other teams one line each: `helm install` from OCIR with their values file (Exercise 6), and show them `helm rollback` bringing back the last good release (Exercise 4).
+
 ## Clean-up
 
 ```bash
@@ -499,6 +564,8 @@ helm uninstall shop -n shop-prod
 kubectl delete namespace shop-dev shop-prod
 helm registry logout "$REG"
 ```
+
+> **On OKE:** in context `oke`: `helm uninstall shop shop-dev shop-prod` (all three releases are in your namespace). Skip `kubectl delete namespace` there.
 
 Keep `~/lab/work/m18/shop/` and the OCIR repository `student$NN/charts/shop`: M19 delivers this chart with Argo CD, and M20 installs it from OCIR again.
 

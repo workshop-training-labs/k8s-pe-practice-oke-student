@@ -2,6 +2,12 @@
 
 Outline topics 3.3 to 3.5. You install Istio's control plane on kind, put the web tier into the mesh, shift traffic between versions, make calls time out and fail on purpose, lock the namespace down to mutual TLS, and allow exactly one caller.
 
+> **Ticket KG-110** · from: security
+>
+> "Any Pod can call any service in the shop, in plain text. We want encryption inside the shop and only named callers."
+>
+> **Done when:** the web tier is in the mesh, survives faults with timeouts and retries, and accepts mutual TLS from one caller only (Exercises 2-5).
+
 **Time:** about 2 hours.
 
 Key terms: [GLOSSARY.md#m10](../GLOSSARY.md#m10)
@@ -25,7 +31,16 @@ cp -r ~/lab/course/m10 ~/lab/work/ && cd ~/lab/work/m10
 
 **The idea in one paragraph.** A service mesh moves networking concerns (routing, retries, timeouts, encryption, identity, telemetry) out of the application and into a proxy (Envoy) next to every Pod. **istiod** is the control plane: it watches Kubernetes and Istio objects, turns them into Envoy configuration and pushes it to every proxy (the **xDS** APIs), and it is the certificate authority that gives every workload an identity (a SPIFFE ID derived from its ServiceAccount). The proxies are the data plane: all traffic in and out of a Pod goes through them.
 
+> **Your track in this module:** Exercise 1: **kind** · Exercise 2: your track · Exercise 3: your track · Exercise 4: your track · Exercise 5: your track · Break-fix challenge: your track.
+> OKE track: exercises marked **kind** run in context `kind-lab` (`kubectl config use-context kind-lab`); switch back with `kubectl config use-context oke`. Your prompt shows the context.
+
 ## Exercise 1: Install the control plane
+
+**Where:** kind, whatever your track
+
+*In the story:* security's ticket needs a mesh. See what a control plane is before you trust it with the shop's traffic.
+
+> **On OKE:** Istio is already an OKE add-on (same version, 1.30.4). Do this exercise on kind. On OKE, see the result: `kubectl --context oke get crd | grep -c istio.io` and `istioctl --context oke version --remote=false`.
 
 ```bash
 istioctl x precheck
@@ -52,6 +67,20 @@ registry.istio.io/release/pilot:1.30.4
 `profile=minimal` installs only **istiod**: no ingress gateway, because north-south traffic was M9. Istio's images come from `registry.istio.io/release` (not Docker Hub). The 15 CRDs include `virtualservices`, `destinationrules`, `peerauthentications` and `authorizationpolicies`. The access-log setting makes every proxy log each request to its stdout.
 
 ## Exercise 2: Join the mesh (3.3)
+
+**Where:** your track (kind or OKE)
+
+*In the story:* put the shop's Pods in the mesh without changing the app.
+
+> **On OKE:** you mesh your own namespace instead of creating `mesh`. Start from an empty namespace (`kubectl get pods`: delete what earlier modules left, since the sidecars count against your quota).
+>
+> ```bash
+> kubectl label namespace student$NN istio-injection=enabled
+> m10oke() { for f; do echo ---; sed -e "s/\.mesh\.svc/.student$NN.svc/g" -e "s#ns/mesh/#ns/student$NN/#g" "$f"; done | oke-yaml - ; }
+> m10oke 01-mesh-app.yaml | kubectl apply -f -
+> ```
+>
+> In every command of this module, drop `-n mesh` from `kubectl` (your context's namespace is yours), write `-n student$NN` for `istioctl`, and write `web.student$NN` for `web.mesh`. If `istio-proxy` logs show no `GET` lines, the add-on has access logs off: turn them on for your namespace only with `kubectl apply -f - <<< '{"apiVersion":"telemetry.istio.io/v1","kind":"Telemetry","metadata":{"name":"access-log"},"spec":{"accessLogging":[{"providers":[{"name":"envoy"}]}]}}'`.
 
 ```bash
 head -8 01-mesh-app.yaml
@@ -114,6 +143,12 @@ Method, path, status `200`, response flags (`-`: none), bytes, total and upstrea
 
 ## Exercise 3: Traffic management (3.4)
 
+**Where:** your track (kind or OKE)
+
+*In the story:* version moves without touching a single Pod.
+
+> **On OKE:** `m10oke 02-traffic.yaml | kubectl apply -f -` (the function from Exercise 2 puts your namespace in the host names).
+
 ```bash
 cat 02-traffic.yaml
 kubectl apply -f 02-traffic.yaml
@@ -137,6 +172,12 @@ The client's own proxy holds the 80/20 split. A **DestinationRule** defines *wha
 **Why it matters:** this is a canary that doesn't depend on replica counts and can target internal users by header, the same idea as the Gateway API weights in M9, but for east-west traffic between services. Istio also accepts Gateway API `HTTPRoute`s for mesh traffic.
 
 ## Exercise 4: Resilience: timeouts, faults, retries (3.4)
+
+**Where:** your track (kind or OKE)
+
+*In the story:* a slow dependency must not hang the storefront: timeouts and retries, tested with faults you inject on purpose.
+
+> **On OKE:** `m10oke 03-resilience.yaml | kubectl apply -f -`, and at the end `m10oke 02-traffic.yaml | kubectl apply -f -`.
 
 **4.1 A timeout cuts a slow upstream.** The web app answers late when asked: `/api/info?delay=2` takes 2 seconds.
 
@@ -192,6 +233,14 @@ kubectl apply -f 02-traffic.yaml            # back to the 80/20 routes, no fault
 
 ## Exercise 5: mTLS and authorization (3.5)
 
+**Where:** your track (kind or OKE)
+
+*In the story:* encryption inside the shop, and only one named caller may reach it. This is what security asked for.
+
+> **On OKE:**
+> - The outsider lives in your meshed namespace, so tell Istio to leave it out: add `--labels=sidecar.istio.io/inject=false --image=$(oke-yaml --image docker.io/curlimages/curl:latest)` to its `kubectl run`.
+> - `m10oke 04-security.yaml | kubectl apply -f -`: the PeerAuthentication applies to your namespace only. A mesh-wide policy would go in `istio-system`, which is the platform team's.
+
 **5.1 Who is talking to whom.**
 
 ```bash
@@ -238,6 +287,12 @@ $C curl -s -X POST web/api/info; echo
 
 ## Break-fix challenge
 
+**Where:** your track (kind or OKE)
+
+*In the story:* after a routing change, one customer in four gets an error.
+
+> **On OKE:** `istioctl analyze -n student$NN`; fix with `m10oke 02-traffic.yaml | kubectl apply -f -` if you choose to re-apply.
+
 ```bash
 kubectl -n mesh patch virtualservice web --type=json -p '[{"op":"replace","path":"/spec/http/1/route/1/destination/subset","value":"v3"}]'
 for i in $(seq 20); do $C curl -s -o /dev/null -w '%{http_code}\n' web/api/info; done | sort | uniq -c
@@ -251,6 +306,8 @@ Some requests fail (measured: 15 × `200`, 5 × `503`). Find the cause with **`i
 
 </details>
 
+**Close the ticket (KG-110):** show security three results: the client's certificate from 5.1 (encryption with a named identity), the outsider refused (`000`), and the POST refused with `RBAC: access denied`.
+
 ## Clean-up
 
 Istio is a heavy component: remove it completely.
@@ -263,6 +320,8 @@ kubectl delete ns istio-system
 kubectl get crd | grep -c istio.io
 kubectl get mutatingwebhookconfigurations,validatingwebhookconfigurations | grep -i istio || echo "no Istio webhooks left"
 ```
+
+> **On OKE:** in context `oke`: `kubectl delete pod outsider --ignore-not-found`, `m10oke 04-security.yaml 02-traffic.yaml 01-mesh-app.yaml | kubectl delete --ignore-not-found -f -`, `kubectl delete telemetry access-log --ignore-not-found` and `kubectl label namespace student$NN istio-injection-`. **Never** `istioctl uninstall` there: Istio on OKE is the class's.
 
 **Expected** (about 80 seconds): `0` Istio CRDs and `no Istio webhooks left`. A leftover injection webhook would add sidecars to Pods in later modules.
 

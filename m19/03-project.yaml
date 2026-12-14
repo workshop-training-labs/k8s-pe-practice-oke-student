@@ -1,11 +1,11 @@
-# M19 - an AppProject for team A: one repo, one namespace, no cluster-wide objects.
+# M19 - an AppProject for the storefront team: one repo, one namespace, no cluster-wide objects.
 apiVersion: argoproj.io/v1alpha1
 kind: AppProject
 metadata:
-  name: team-a
+  name: storefront
   namespace: argocd
 spec:
-  description: Team A may deploy the shop to shop-dev only
+  description: The storefront team may deploy the shop to shop-dev only
   sourceRepos:
   - http://gitea.git.svc:3000/student/shop-deploy.git
   destinations:
@@ -23,7 +23,7 @@ metadata:
   name: shop-sneaky
   namespace: argocd
 spec:
-  project: team-a
+  project: storefront
   source:
     repoURL: http://gitea.git.svc:3000/student/shop-deploy.git
     targetRevision: main

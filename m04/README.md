@@ -2,15 +2,21 @@
 
 Outline topics 1.3 and 1.5. You ask your kind cluster and the shared OKE cluster the same questions and compare the answers. Then you look at OKE from the OCI side, place Oracle Cloud Native Environment (OCNE) next to it, and deploy the course app on OpenShift (Red Hat Developer Sandbox). The break-fix moves a manifest that works on kind to OKE.
 
+> **Ticket KG-104** · from: the CTO
+>
+> "Which Kubernetes do we bet on: managed OKE, OCNE in our own data centre, or OpenShift? One page, with evidence from real clusters."
+>
+> **Done when:** you can compare the three from what your own clusters showed you (Exercises 1-4).
+
 **Time:** about 1 hour 45 minutes (Exercise 1: 25 min, Exercise 2: 15 min, Exercise 3: 10 min, Exercise 4: 40 min, break-fix: 15 min).
 
-Key terms: [GLOSSARY.md#m4](../GLOSSARY.md#m4)
+Key terms: [GLOSSARY.md#m04](../GLOSSARY.md#m04)
 
 **You need:** M2 done, including Exercises 8 and 9 on OKE (context `oke`, namespace `student$NN`, OCI CLI working). For Exercise 4: your Red Hat account with the **Developer Sandbox** activated (the pre-course email). Everything runs from your lab VM.
 
 ## Before you start
 
-**Starting state:** kind cluster `lab` (M1), the `oke` context in your kubeconfig and a working OCI CLI (M2 Exercise 8), and on OKE your namespace `student$NN` with the `ocir-pull` Secret and the image `student$NN/web:1.0` in OCIR (M2 Exercise 9). M4 has no catch-up script: `lab start m4` prints "no catch-up step". The break-fix also needs `localhost/web:1.0` inside kind (M2 Exercise 1.5). If you ran `lab cluster` since M2, load it again: `rm -f /tmp/web-1.0.tar && podman save localhost/web:1.0 -o /tmp/web-1.0.tar && kind load image-archive /tmp/web-1.0.tar --name lab`.
+**Starting state:** kind cluster `lab` (M1), the `oke` context in your kubeconfig and a working OCI CLI (M2 Exercise 8), and on OKE your namespace `student$NN` with the `ocir-pull` Secret and the image `student$NN/web:1.0` in OCIR (M2 Exercise 9). M4 has no catch-up script: `lab start m04` prints "no catch-up step". The break-fix also needs `localhost/web:1.0` inside kind (M2 Exercise 1.5). If you ran `lab cluster` since M2, load it again: `rm -f /tmp/web-1.0.tar && podman save localhost/web:1.0 -o /tmp/web-1.0.tar && kind load image-archive /tmp/web-1.0.tar --name lab`.
 
 ```bash
 lab status                         # cluster 'lab' with 4 of 4 nodes Ready?
@@ -18,7 +24,7 @@ lab update
 echo $NN                           # your seat number, e.g. 07
 kubectl config get-contexts -o name   # kind-lab and oke
 oci os ns get                      # the OCI CLI still works
-cp -r ~/lab/course/m4 ~/lab/work/ && cd ~/lab/work/m4
+cp -r ~/lab/course/m04 ~/lab/work/ && cd ~/lab/work/m04
 ```
 
 **Expected:**
@@ -36,7 +42,14 @@ If `oke` is missing or `oci os ns get` fails, redo M2 Exercise 8 first (10 minut
 
 Every command in Exercise 1 names its cluster with `--context`, so you never have to switch, and you can't run something on the wrong cluster by accident.
 
+
+> **Your track in this module:** Exercise 1: kind and OKE side by side · Exercise 2: **OKE** · Exercise 3: no cluster needed · Exercise 4: the Red Hat Developer Sandbox · Break-fix challenge: kind and OKE side by side. In Exercise 1 and the break-fix every command names its cluster with `--context`, so the current context doesn't matter there.
+
 ## Exercise 1: One API, two clusters (1.3)
+
+**Where:** kind and OKE side by side, whatever your track (every command names its cluster with `--context`)
+
+*In the story:* the CTO wants evidence, not opinions. Every difference you find here is one line in your one-page answer.
 
 kind and OKE both run Kubernetes v1.36.4 and answer the same API. Everything a *distribution* adds or changes is around that API: who runs the control plane, what the nodes are, which runtime, network and storage come built in. You find each difference with the same `kubectl` command on both clusters.
 
@@ -180,6 +193,10 @@ Your kind cluster is plain Kubernetes: no CustomResourceDefinitions at all. OKE 
 
 ## Exercise 2: OKE from the OCI side (1.3)
 
+**Where:** OKE, whatever your track
+
+*In the story:* with OKE, Kestrel Goods hands the control plane to Oracle. Find out exactly what that buys and what stays with the platform team.
+
 The cluster is also an OCI resource with its own API. Students have `use clusters` in compartment `k8s-pe`, which includes reading it.
 
 **2.1 The cluster's settings.**
@@ -265,6 +282,10 @@ Even CoreDNS, kube-proxy and the CNI are add-ons Oracle versions and patches. On
 
 ## Exercise 3: Where OCNE fits (1.3, reading)
 
+**Where:** no cluster needed
+
+*In the story:* the option for the company's own data centre.
+
 **Oracle Cloud Native Environment (OCNE)** is Oracle's Kubernetes distribution for clusters **you run yourself**: on-premises, on bare metal, on other clouds, or on OCI VMs you manage. Version 2 installs clusters with the `ocne` CLI from an immutable node image (Oracle Container Host for Kubernetes), and adds an application catalog for components such as Istio or Prometheus.
 
 | | OKE | OCNE | OpenShift |
@@ -286,6 +307,10 @@ Oracle patches the API server, because OKE manages the control plane (you still 
 </details>
 
 ## Exercise 4: OpenShift on the Developer Sandbox (1.5)
+
+**Where:** the Red Hat Developer Sandbox (OpenShift), whatever your track
+
+*In the story:* the third candidate. OpenShift ships many of the guard rails your platform team would otherwise build itself.
 
 OpenShift is Kubernetes plus a platform: a web console, a built-in image registry and builds, Routes for HTTP(S) entry, Projects, and strict security defaults. The **Developer Sandbox** gives you a project on a shared OpenShift cluster for 30 days. You aren't cluster-admin there, just as on OKE. About 15 minutes of typing; the build in 4.3 takes about a minute.
 
@@ -471,6 +496,10 @@ kind-lab
 
 ## Break-fix challenge (15 minutes): "It works on kind"
 
+**Where:** kind and OKE side by side, whatever your track (every command names its cluster with `--context`)
+
+*In the story:* a developer says "it works on kind" and asks you to put it on the cloud cluster.
+
 `90-breakfix.yaml` is a Deployment that runs on your kind cluster. First see it work there:
 
 ```bash
@@ -517,7 +546,7 @@ kubectl --context oke apply -f portable-oke.yaml
 
    ```bash
    REG=ocir.ap-hyderabad-1.oci.oraclecloud.com; NS=$(oci os ns get --query data --raw-output)
-   sed -i -e '/^  namespace: m4/d' -e '/nodeSelector:/,+1d' \
+   sed -i -e '/^  namespace: m04/d' -e '/nodeSelector:/,+1d' \
           -e "s#image: localhost/web:1.0#image: $REG/$NS/student$NN/web:1.0#" portable-oke.yaml
    sed -i 's#^    spec:#    spec:\n      imagePullSecrets:\n      - name: ocir-pull#' portable-oke.yaml
    kubectl --context oke apply -f portable-oke.yaml
@@ -529,6 +558,10 @@ kubectl --context oke apply -f portable-oke.yaml
 The lesson: a manifest is portable only if it avoids names that belong to one cluster: namespaces, node names, local image names, storage class names.
 
 </details>
+
+> **OKE track:** these are exactly the changes `oke-yaml` (Module 2) makes for you: namespace, image and pull secret. It does **not** remove a `nodeSelector` that names a kind node: a manifest that does that isn't portable, and the helper shouldn't hide it.
+
+**Close the ticket (KG-104):** write the one-page answer for the CTO as three rows (OKE, OCNE, OpenShift) and three columns: who runs the control plane, what you still operate, and one thing you found in this module's exercises. Your instructor compares answers at the end of the day.
 
 ## Clean-up
 

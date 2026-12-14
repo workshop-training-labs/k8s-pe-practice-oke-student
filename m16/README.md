@@ -2,6 +2,12 @@
 
 Outline topic 4.6. You check manifests for APIs the next version removes, build a small cluster on the previous Kubernetes minor (v1.35), and upgrade it to v1.36 the way kubeadm clusters are upgraded everywhere: control plane first, then one worker at a time, drained under a PodDisruptionBudget so the app stays up. Then your instructor shows the same steps as a managed upgrade on OKE.
 
+> **Ticket KG-116** · from: the platform lead
+>
+> "Our Kubernetes minor version goes out of support next month. Upgrade without taking the shop down."
+>
+> **Done when:** the cluster runs the next minor, upgraded control plane first and then one worker at a time, with the shop up (Exercises 1-4).
+
 **Time:** about 1 hour 45 minutes.
 
 Key terms: [GLOSSARY.md#m16](../GLOSSARY.md#m16)
@@ -31,7 +37,16 @@ lab-worker3         v1.36.4
 
 **The rules of an upgrade.** Kubernetes ships a minor version about every four months and supports the last three. You upgrade **one minor at a time** (1.35 → 1.36, never 1.35 → 1.37). The **control plane goes first**: kubelets may be up to three minors older than the API server, never newer. Each minor can **remove** old API versions, and a manifest that uses one is refused after the upgrade. So: check the manifests, upgrade the control plane, then the nodes.
 
+> **Your track in this module:** Exercise 1: your track · Exercise 2: **kind** · Exercise 3: **kind** · Exercise 4: **kind** · Exercise 5: watch the instructor (OKE) · Break-fix challenge: **kind**.
+> OKE track: exercises marked **kind** run in context `kind-lab` (`kubectl config use-context kind-lab`); switch back with `kubectl config use-context oke`. Your prompt shows the context.
+
 ## Exercise 1: Find APIs the next version removes
+
+**Where:** your track (kind or OKE)
+
+*In the story:* before any upgrade, find the manifests that would break on the next version.
+
+> **On OKE:** `pluto` reads files, so it is the same. In 1.2, `kubectl --context oke apply --dry-run=server` checks the PDB and the HPA, and refuses the DeviceClass with `Forbidden`: it's a cluster-wide object, so your namespace rights stop it before the version check does. The `fixed` file still passes the API check on kind.
 
 ```bash
 cat legacy/old-apis.yaml
@@ -80,6 +95,10 @@ Here the fix is only the `apiVersion`; for some APIs fields changed too, and the
 
 ## Exercise 2: A cluster on the previous minor
 
+**Where:** kind, whatever your track
+
+*In the story:* a practice cluster on the minor that is about to go out of support.
+
 ```bash
 cat upg-cluster.yaml
 kind create cluster --config upg-cluster.yaml
@@ -122,6 +141,10 @@ podman cp lab-control-plane:/usr/bin/kubelet ./kubelet
 **Expected:** `v1.36.4`.
 
 ## Exercise 3: Upgrade the control plane
+
+**Where:** kind, whatever your track
+
+*In the story:* the control plane first, while the shop keeps serving.
 
 **3.1 Plan.**
 
@@ -201,6 +224,10 @@ upg-worker2         Ready    <none>          4m9s    v1.35.8
 
 ## Exercise 4: Upgrade the workers, one at a time
 
+**Where:** kind, whatever your track
+
+*In the story:* then the workers, one at a time, with the shop up the whole way.
+
 **4.1 First worker.**
 
 ```bash
@@ -254,6 +281,10 @@ kubectl get pods -o wide
 
 ## Exercise 5 (instructor demo): the same upgrade on OKE
 
+**Where:** watch the instructor (OKE)
+
+*In the story:* the same upgrade on the managed cluster: what the cloud does for you, and what it still leaves to you.
+
 Your instructor shows this on the class cluster; you watch. On OKE, Oracle runs the control plane, so the steps shrink to two:
 
 1. **Control plane:** pick a newer version for the cluster (Console, or `oci ce cluster update --kubernetes-version`). Oracle upgrades the API servers; the cluster stays reachable.
@@ -262,6 +293,10 @@ Your instructor shows this on the class cluster; you watch. On OKE, Oracle runs 
 The class cluster runs v1.36.4 and OKE offers v1.37.0 and v1.37.1, the same one-minor step you just did by hand. Your PDBs are what make node cycling safe; without them, a drain can take every replica at once.
 
 ## Break-fix challenge
+
+**Where:** kind, whatever your track
+
+*In the story:* an upgrade stops half-way through a worker.
 
 On the upgraded `upg` cluster (it stays until the clean-up):
 
@@ -297,6 +332,8 @@ kubectl uncordon upg-worker
 On OKE the same PDB blocks node cycling at the drain step; the node pool's eviction settings (grace duration, force delete) decide what happens next.
 
 </details>
+
+**Close the ticket (KG-116):** show the platform lead your kind cluster on the new minor, with the shop answering through the whole upgrade (Exercises 3 and 4), and the list of manifests you fixed first (Exercise 1).
 
 ## Clean-up
 

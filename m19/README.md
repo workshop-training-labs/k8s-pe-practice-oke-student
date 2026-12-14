@@ -2,6 +2,12 @@
 
 Outline topics 5.3 to 5.7. You run a Git server in the cluster, put the M18 shop chart in it, and let Argo CD deliver it. Then you see the GitOps rules at work: changes go in through Git, hand edits are reverted, drift is visible, rollback is a `git revert`, and an AppProject limits what a team can deploy where.
 
+> **Ticket KG-119** · from: the platform lead
+>
+> "No more kubectl in production. Git is the only way in, and every change must be visible and reversible."
+>
+> **Done when:** Argo CD delivers the shop from Git, reverts hand edits, and a rollback is a `git revert` (Exercises 3-7).
+
 **Time:** about 2 hours 30 minutes.
 
 Key terms: [GLOSSARY.md#m19](../GLOSSARY.md#m19)
@@ -21,7 +27,14 @@ cp -r ~/lab/course/m19 ~/lab/work/ && cd ~/lab/work/m19
 
 **Push vs pull.** In M18 *you* ran `helm upgrade`: a **push** model. Whoever holds the kubeconfig can change the cluster, and nobody can tell from Git what is really running. In **GitOps** a controller inside the cluster **pulls** the desired state from Git and keeps the cluster equal to it. Git becomes the audit log, review happens in pull requests, and no CI system needs cluster credentials.
 
+> **Your track in this module:** Exercise 1: **kind** · Exercise 2: **kind** · Exercise 3: **kind** · Exercise 4: **kind** · Exercise 5: **kind** · Exercise 6: **kind** · Exercise 7: **kind** · Instructor demo: watch the instructor · Break-fix challenge: **kind**.
+> OKE track: this whole module runs on kind: `kubectl config use-context kind-lab` now, and back with `kubectl config use-context oke` at the end. Your prompt shows the context.
+
 ## Exercise 1: A Git server and the deploy repository
+
+**Where:** kind, whatever your track
+
+*In the story:* the platform lead's rule: "No more kubectl in production. Git is the only way in." First, a Git repository that describes the shop.
 
 **1.1 Gitea.**
 
@@ -77,6 +90,10 @@ Nothing secret is written into the repository or into `.git/config`. The first l
 
 ## Exercise 2: Install Argo CD and log in
 
+**Where:** kind, whatever your track
+
+*In the story:* the tool that will watch that repository and apply it for you.
+
 ```bash
 cat argocd-values.yaml
 helm install argocd ~/lab/charts/argo-cd-*.tgz -n argocd --create-namespace -f argocd-values.yaml --wait
@@ -108,6 +125,10 @@ argocd-server: v3.6.4
 Four parts matter. The **API server** serves the UI, the CLI and webhooks. The **repo-server** clones Git and renders manifests (plain YAML, Kustomize or Helm: it runs `helm template`). The **application-controller** compares the rendered manifests with the cluster and syncs. **Redis** caches. The web UI (user `admin`, the same password) shows the same Applications as the CLI.
 
 ## Exercise 3: The first Application, synced by hand
+
+**Where:** kind, whatever your track
+
+*In the story:* the shop deployed from Git for the first time, with you pressing the button.
 
 ```bash
 cat 02-app-dev.yaml
@@ -185,6 +206,10 @@ The `shop-migrate` Job ran first (`HOOK PreSync`), then the rest; `Synced` and `
 **Why the Job ran first.** Argo CD maps Helm hooks to its own **sync phases**: `pre-install,pre-upgrade` becomes **PreSync**. Inside a phase, **sync waves** (`argocd.argoproj.io/sync-wave: "-1"`) order resources: the way to run a database migration before the app.
 
 ## Exercise 4: Automated sync, self-heal and prune
+
+**Where:** kind, whatever your track
+
+*In the story:* now nobody presses the button: a change in Git reaches the cluster, and a change made by hand is undone.
 
 **4.1 Switch on automation.**
 
@@ -280,6 +305,10 @@ With **prune**, an object removed from Git is removed from the cluster. Without 
 
 ## Exercise 5: Drift that isn't a mistake: replicas owned by an HPA
 
+**Where:** kind, whatever your track
+
+*In the story:* the Black Friday autoscaler (Module 7) and Git must not fight over the replica count.
+
 **5.1 An HPA fights the Git value.** Enable the chart's HPA, and keep `replicas` in the Deployment on purpose:
 
 ```bash
@@ -342,6 +371,10 @@ cd ~/lab/work/m19/shop-deploy && git checkout HEAD~1 -- shop/templates/web-deplo
 ```
 
 ## Exercise 6: Rollback
+
+**Where:** kind, whatever your track
+
+*In the story:* a bad release went out. Going back is a change in Git too.
 
 **6.1 A bad release through Git.**
 
@@ -412,6 +445,10 @@ argocd app rollback shop-dev <ID-of-a-good-revision>
 
 ## Exercise 7: Access control with an AppProject
 
+**Where:** kind, whatever your track
+
+*In the story:* the storefront team may deploy the shop to `shop-dev`, and nothing else.
+
 ```bash
 cat 03-project.yaml
 kubectl apply -f 03-project.yaml
@@ -423,16 +460,20 @@ kubectl -n argocd get application shop-sneaky -o jsonpath='{.status.conditions[*
 **Expected:**
 
 ```
-appproject.argoproj.io/team-a created
+appproject.argoproj.io/storefront created
 application.argoproj.io/shop-sneaky created
 Sync Status:        Unknown
 Health Status:      Unknown
-application destination server 'https://kubernetes.default.svc' and namespace 'kube-system' do not match any of the allowed destinations in project 'team-a'
+application destination server 'https://kubernetes.default.svc' and namespace 'kube-system' do not match any of the allowed destinations in project 'storefront'
 ```
 
 An **AppProject** limits which repositories, clusters, namespaces and resource kinds a team's Applications may use. `default` allows everything, so give each team its own project. Argo CD's own RBAC (`argocd-rbac-cm`) then says who may sync or edit which project, usually by Keycloak group: the instructor demo below shows it.
 
 ## Instructor demo: single sign-on with Keycloak (watch)
+
+**Where:** watch the instructor
+
+*In the story:* staff sign in to Argo CD with the company directory from Module 14.
 
 *The instructor runs this on the instructor VM after Exercise 7, about 10 minutes. You watch; the files are in `sso/` if you want to repeat it after the course.*
 
@@ -549,7 +590,7 @@ Phase:              Succeeded
 Message:            successfully synced (all tasks run)
 ```
 
-Carol can see everything (`role:readonly`) and change nothing; alice is admin. Nobody shares the `admin` password any more. Leaving the company means being removed from Keycloak, and Argo CD needs no change. In production: Argo CD behind HTTPS with a real hostname, Keycloak (or the company IdP) under its own hostname, the local `admin` account disabled (`admin.enabled: "false"`), and a policy line per team project, for example `p, role:team-a, applications, sync, team-a/*, allow`.
+Carol can see everything (`role:readonly`) and change nothing; alice is admin. Nobody shares the `admin` password any more. Leaving the company means being removed from Keycloak, and Argo CD needs no change. In production: Argo CD behind HTTPS with a real hostname, Keycloak (or the company IdP) under its own hostname, the local `admin` account disabled (`admin.enabled: "false"`), and a policy line per team project, for example `p, role:storefront, applications, sync, storefront/*, allow`.
 
 **Clean-up of the demo** (about 30 seconds; Argo CD and shop-dev stay):
 
@@ -561,6 +602,10 @@ kubectl delete namespace identity
 ```
 
 ## Break-fix challenge
+
+**Where:** kind, whatever your track
+
+*In the story:* new commits stop reaching the shop, yet every Pod is still running.
 
 ```bash
 kubectl -n argocd patch application shop-dev --type=merge -p '{"spec":{"source":{"path":"shpo"}}}'
@@ -592,6 +637,8 @@ kubectl -n argocd patch application shop-dev --type=merge -p '{"spec":{"source":
 In real life the Application itself lives in Git too (app-of-apps), so this typo would arrive by pull request, and a reviewer could catch it.
 
 </details>
+
+**Close the ticket (KG-119):** show the platform lead a change that reached the cluster only through Git (Exercise 4), a hand-made change undone by itself (Exercise 4), a rollback done as a git revert (Exercise 6), and the storefront team refused outside `shop-dev` (Exercise 7).
 
 ## Clean-up
 

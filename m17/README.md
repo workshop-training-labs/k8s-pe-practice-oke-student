@@ -2,6 +2,12 @@
 
 Outline topic 5.1. You find one failing request among three replicas with label-based `kubectl logs`, read a crashed container's previous logs, look at the log files on the node and how they rotate, then build the cluster-level pattern: Fluent Bit on every node, adding Kubernetes metadata and shipping to a backend. Finally you see the same pattern on OKE with OCI Logging.
 
+> **Ticket KG-117** · from: on-call
+>
+> "A customer says one request in three fails. Find it, then make sure logs survive the Pod that wrote them."
+>
+> **Done when:** you've found the failing replica, and every node ships its logs to one place (Exercises 1-4; OCI Logging in Exercise 6).
+
 **Time:** about 1 hour 45 minutes.
 
 Key terms: [GLOSSARY.md#m17](../GLOSSARY.md#m17)
@@ -23,7 +29,16 @@ kubectl create namespace logging
 
 **Where logs come from.** A container writes to **stdout and stderr**; that's all the app does (the twelve-factor rule: treat logs as a stream, never manage log files yourself). The container runtime on the node writes that stream to a file. `kubectl logs` reads the file through the kubelet. When the Pod is deleted, the file goes too, so anything you want to keep must be shipped off the node by an agent.
 
+> **Your track in this module:** Exercise 1: your track · Exercise 2: your track · Exercise 3: **kind** · Exercise 4: **kind** · Exercise 5: no cluster needed · Exercise 6: **OKE** · Break-fix challenge: **kind**.
+> OKE track: exercises marked **kind** run in context `kind-lab` (`kubectl config use-context kind-lab`); switch back with `kubectl config use-context oke`. Your prompt shows the context.
+
 ## Exercise 1: One failing request among three replicas
+
+**Where:** your track (kind or OKE)
+
+*In the story:* on-call: "a customer says one request in three fails". Find which replica, from the logs alone.
+
+> **On OKE:** skip `create namespace` (the module's `shop` is your namespace), drop `-n shop` from every command, apply with `oke-yaml 01-web.yaml | kubectl apply -f -`, and give `toolbox` `--image=$(oke-yaml --image docker.io/curlimages/curl:latest)`.
 
 **1.1 Three replicas and some traffic.**
 
@@ -89,6 +104,12 @@ The timestamps end in `Z`: they're UTC, although your VM's clock shows IST. Cont
 
 ## Exercise 2: The logs of a container that crashed
 
+**Where:** your track (kind or OKE)
+
+*In the story:* the Pod that failed has restarted. Its last words are still there, if you know where to ask.
+
+> **On OKE:** drop `-n shop`; everything else is the same. Events and `--previous` logs are the API's, not kind's.
+
 **2.1 Break one replica's liveness.**
 
 ```bash
@@ -130,6 +151,20 @@ CHAOS: liveness broken, /healthz now returns 500
 
 ## Exercise 3: Log files on the node
 
+**Where:** kind, whatever your track
+
+*In the story:* where logs really live, and why they vanish with the Pod.
+
+> **OKE track:** Exercises 3 and 4 read the shop's logs on kind, so put the shop there first:
+>
+> ```bash
+> kubectl config use-context kind-lab
+> kubectl create namespace shop; kubectl create namespace logging
+> kubectl apply -f 01-web.yaml && kubectl -n shop rollout status deploy/web
+> kubectl -n shop run toolbox --image=docker.io/curlimages/curl:latest -- sleep infinity
+> kubectl -n shop exec toolbox -- sh -c 'for i in $(seq 30); do curl -s -o /dev/null http://web/api/info; done'
+> ```
+
 ```bash
 NODE=$(kubectl -n shop get pod $POD -o jsonpath='{.spec.nodeName}')
 podman exec $NODE sh -c "ls /var/log/pods/ | grep shop_web; ls -l /var/log/pods/shop_${POD}_*/web/"
@@ -154,6 +189,10 @@ not set: defaults 10Mi, 5 files
 One directory per Pod, one per container, one file per restart (`0.log` is the crashed container you read with `--previous`). `/var/log/containers/` holds one symlink per container instance named `pod_namespace_container-id.log`: that's what a node agent reads, and the name alone tells it the namespace and Pod. Each line is in **CRI format**: timestamp, stream, `F` (full line) or `P` (partial), then the message. The kubelet **rotates** at `containerLogMaxSize` and keeps `containerLogMaxFiles`: a chatty container loses its oldest lines within minutes.
 
 ## Exercise 4: A node agent ships the logs
+
+**Where:** kind, whatever your track
+
+*In the story:* make the shop's logs survive the Pod: an agent on every node ships them away.
 
 **4.1 The backend stand-in.**
 
@@ -238,6 +277,10 @@ The app writes JSON; `Merge_Log On` in the filter lifts its fields (`level`, `ms
 
 ## Exercise 5: Logs, metrics and traces
 
+**Where:** no cluster needed
+
+*In the story:* what logs can't tell you, and what to add next.
+
 No commands: a short discussion with the slide.
 
 | Signal | Answers | Typical tools |
@@ -249,6 +292,10 @@ No commands: a short discussion with the slide.
 Start from a metric alert ("error rate up"), jump to traces to find the slow or failing service, then to logs for the exact request. OpenTelemetry collects all three with one agent.
 
 ## Exercise 6: The same pattern on OKE with OCI Logging
+
+**Where:** OKE, whatever your track
+
+*In the story:* the same pipeline, run by the cloud.
 
 > The instructor shows this on the class cluster; then you run the search for your own namespace.
 
@@ -268,6 +315,10 @@ oci logging-search search-logs --time-start "$(date -u -d '-15 min' +%FT%TZ)" --
 Records arrive a few minutes after the line is written (the agent batches). The class log keeps 30 days.
 
 ## Break-fix challenge
+
+**Where:** kind, whatever your track
+
+*In the story:* the log pipeline is "green", yet the orders team's logs never arrive.
 
 ```bash
 helm upgrade fluent-bit ~/lab/charts/fluent-bit-*.tgz -n logging -f fluent-bit-values.yaml \
@@ -301,12 +352,16 @@ Now look for 4799: `kubectl -n logging logs deploy/log-sink | grep -c orders/479
 
 </details>
 
+**Close the ticket (KG-117):** tell on-call which replica failed and why, with the log lines that prove it (Exercises 1-2), and show the orders team their lines arriving in the sink after the Pod is gone (Exercise 4).
+
 ## Clean-up
 
 ```bash
 helm uninstall fluent-bit -n logging --wait
 kubectl delete namespace logging shop
 ```
+
+> **On OKE:** in context `oke`: `oke-yaml 01-web.yaml | kubectl delete --ignore-not-found -f -` and `kubectl delete pod toolbox --ignore-not-found`. Your namespace stays.
 
 **Expected** (about 45 seconds):
 

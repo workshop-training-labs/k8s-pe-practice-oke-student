@@ -2,11 +2,25 @@
 
 Outline topics 3.6 to 3.8. You follow a PersistentVolumeClaim from Pending to Bound, find out why "local" storage pins a Pod to one node, keep data when a claim is deleted, and run PostgreSQL as a StatefulSet with stable names and disks. Everything runs on kind with local storage; network storage on OCI (Block Volume and File Storage CSI) is covered on the slides.
 
+> **Ticket KG-111** · from: the orders team
+>
+> "Orders must survive a restart. We need a real database with its own disk."
+>
+> **Done when:** PostgreSQL runs as a StatefulSet with stable names and disks, and you know what happens to the data on delete (Exercises 2-4).
+
 **Time:** about 1 hour 15 minutes.
 
 Key terms: [GLOSSARY.md#m11](../GLOSSARY.md#m11)
 
 **You need:** the kind cluster. No catch-up script: this module creates everything it uses.
+
+
+> **Track swap (start of this module).** The two tracks swap once, here, when the instructor says: kind students move to OKE, OKE students to kind. Nothing is lost: your kind cluster and your OKE namespace are both still there (`kubectl config get-contexts`).
+>
+> - **New to OKE?** First do Module 2, Exercises 8 and 9 (about 15 minutes: the `oke` context, your OCIR login, the `ocir-pull` Secret and your images in OCIR), and add `oke-yaml` to your PATH as in Module 2, Exercise 1. Then `kubectl config use-context oke`.
+> - **New to kind?** Your kind cluster from Module 1 is all this module needs: check it with `kubectl --context kind-lab get nodes` (four nodes `Ready`; if not, ask the instructor). Then `kubectl config use-context kind-lab`.
+>
+> From here on, "your track" means your new one.
 
 ## Before you start
 
@@ -17,7 +31,16 @@ cp -r ~/lab/course/m11 ~/lab/work/ && cd ~/lab/work/m11
 
 **Three objects, three roles.** A **PersistentVolume (PV)** is a piece of storage (a disk, a directory, an NFS share). A **PersistentVolumeClaim (PVC)** is a request for storage by an app ("1 GiB, ReadWriteOnce"). A **StorageClass** tells Kubernetes *how* to create PVs on demand (which provisioner, which parameters, when to bind, what to do on delete). Apps only ever see the claim.
 
+> **Your track in this module:** Exercise 1: your track · Exercise 2: your track · Exercise 3: **kind** · Exercise 4: your track · Exercise 5: no cluster needed · Break-fix challenge: **kind**.
+> OKE track: exercises marked **kind** run in context `kind-lab` (`kubectl config use-context kind-lab`); switch back with `kubectl config use-context oke`. Your prompt shows the context.
+
 ## Exercise 1: What storage this cluster offers (3.6)
+
+**Where:** your track (kind or OKE)
+
+*In the story:* the orders team needs a real database. First see what storage this cluster can give it.
+
+> **On OKE:** `kubectl get storageclass` and `kubectl get csidriver` instead of the `local-path-storage` line. The default class is `oci-bv`: the OCI Block Volume CSI driver, run by Oracle. Note `VOLUMEBINDINGMODE` (also `WaitForFirstConsumer`) and `RECLAIMPOLICY` (`Delete`).
 
 ```bash
 kubectl get storageclass
@@ -38,6 +61,24 @@ configmap/local-path-config   4      7h26m
 One class, `standard`, marked default: a claim without `storageClassName` gets it. The provisioner (`rancher.io/local-path`) runs as a Deployment and creates each volume as a directory on a node; its ConfigMap says where. `Delete` means the volume goes when its claim goes; `WaitForFirstConsumer` is explained next.
 
 ## Exercise 2: A claim from Pending to Bound (3.6)
+
+**Where:** your track (kind or OKE)
+
+*In the story:* follow one claim from request to disk, and see where the data really lives.
+
+> **On OKE:**
+> - Apply with `oke-yaml`: `yq 'select(.kind=="PersistentVolumeClaim")' 01-pvc-pod.yaml | kubectl apply -f -` as written, then `oke-yaml 01-pvc-pod.yaml | kubectl apply -f -`.
+> - The PV is a real OCI block volume: **50 GB**, not 1 GiB (OCI's minimum: `kubectl get pv` shows it), and it costs money while it exists. Its OCID is in `kubectl get pv $PV -o jsonpath='{.spec.csi.volumeHandle}'`. There's no host path to read and no `podman exec`.
+> - The move test is the opposite of kind's, and it's the point of the exercise. Instead of `cordon` (kind only), pin the Pod to another node:
+>
+>   ```bash
+>   kubectl delete pod writer
+>   export OTHER=$(kubectl get nodes -o name | grep -v "$NODE" | head -1 | cut -d/ -f2)
+>   oke-yaml 01-pvc-pod.yaml | yq '(select(.kind=="Pod").spec.nodeSelector) = {"kubernetes.io/hostname": strenv(OTHER)}' | kubectl apply -f -
+>   kubectl wait --for=condition=Ready pod/writer --timeout=3m; kubectl exec writer -- cat /data/log.txt
+>   ```
+>
+>   The old lines are there, written on another node: the volume detached and attached to the new node (about a minute). A network disk can follow its Pod within one availability domain.
 
 **2.1 WaitForFirstConsumer.**
 
@@ -116,6 +157,10 @@ Read the scheduler's message node by node: the control plane has a taint, `lab-w
 
 ## Exercise 3: What happens on delete (3.6)
 
+**Where:** kind, whatever your track
+
+*In the story:* before you promise the orders team their data is safe, know what deleting a claim does to it.
+
 ```bash
 kubectl patch pv $PV -p '{"spec":{"persistentVolumeReclaimPolicy":"Retain"}}'
 kubectl delete pod writer; kubectl delete pvc data
@@ -141,6 +186,15 @@ podman exec $NODE rm -rf $DIR          # Retain: the storage itself is yours to 
 ```
 
 ## Exercise 4: StatefulSets (3.7)
+
+**Where:** your track (kind or OKE)
+
+*In the story:* PostgreSQL for the orders team, with a disk of its own per replica.
+
+> **On OKE:**
+> - `oke-yaml 02-postgres.yaml | kubectl apply -f -`, and `--image=$(oke-yaml --image docker.io/library/postgres:16)` for `psql`.
+> - Two replicas means two 50 GB block volumes. Your quota allows 3 claims and 200 Gi in all, so delete Exercise 2's claim first: `kubectl delete pod writer; kubectl delete pvc data`.
+> - `kubectl delete pod pg-0` takes longer than on kind (about a minute): the new Pod may land on another node, and its volume follows it there.
 
 **4.1 Create it.**
 
@@ -213,6 +267,10 @@ kubectl get pod pg-1 -o jsonpath='{.spec.volumes[0].persistentVolumeClaim.claimN
 
 ## Exercise 5: Local vs network storage (3.8, discussion)
 
+**Where:** no cluster needed
+
+*In the story:* your recommendation to the orders team: which storage, at what price.
+
 | | Local (kind's `standard`, node disks) | OCI Block Volume (`oci-bv` on OKE) | OCI File Storage (FSS CSI) |
 |---|---|---|---|
 | Access mode | ReadWriteOnce | ReadWriteOnce | ReadWriteMany |
@@ -224,6 +282,10 @@ kubectl get pod pg-1 -o jsonpath='{.spec.volumes[0].persistentVolumeClaim.claimN
 The objects you used (PVC, StorageClass, `volumeClaimTemplates`) are the same on OKE; only the StorageClass changes.
 
 ## Break-fix challenge
+
+**Where:** kind, whatever your track
+
+*In the story:* a team's copied manifest asks for a StorageClass this cluster doesn't have.
 
 ```bash
 kubectl apply -f 03-broken-pvc.yaml
@@ -246,6 +308,8 @@ The Pod is Ready about 8 seconds later.
 
 </details>
 
+**Close the ticket (KG-111):** give the orders team PostgreSQL with its own disk per replica that survives a Pod restart (Exercise 4), and your storage choice with its price from Exercise 5.
+
 ## Clean-up
 
 ```bash
@@ -255,6 +319,8 @@ kubectl delete pvc data-pg-0 data-pg-1 --ignore-not-found
 kubectl delete secret pg
 kubectl get pvc,pv
 ```
+
+> **On OKE:** in context `oke`: `oke-yaml 02-postgres.yaml | kubectl delete -f -`, `kubectl delete pvc data data-pg-0 data-pg-1 --ignore-not-found` and `kubectl delete secret pg`. Then `kubectl get pvc`: it must say **No resources found**. A claim left behind is a block volume the course keeps paying for.
 
 **Expected:** for a few seconds the PVs show `Released` while the provisioner removes their directories (class policy `Delete`), then `No resources found`. StatefulSet claims are **not** deleted with the StatefulSet (`whenDeleted: Retain`): you delete them yourself, on purpose.
 

@@ -2,9 +2,15 @@
 
 Outline topic 2.10. You install KEDA from the pre-pulled chart, scale a queue worker from zero to ten and back to zero on the length of a Redis list, scale on a clock, and look at the HPA that KEDA quietly creates for you.
 
+> **Ticket KG-108** · from: the warehouse team
+>
+> "Orders arrive in bursts. Run the order workers only when there's work, and none at all when the queue is empty."
+>
+> **Done when:** a worker scales from zero on the queue length and back to zero (Exercise 2).
+
 **Time:** about 1 hour 15 minutes.
 
-Key terms: [GLOSSARY.md#m8](../GLOSSARY.md#m8)
+Key terms: [GLOSSARY.md#m08](../GLOSSARY.md#m08)
 
 **You need:** the baseline (kind cluster with Metrics Server). No catch-up script: everything in this module is created here and removed at the end.
 
@@ -27,15 +33,23 @@ You'll see each idea in action: Exercise 1 installs the pieces, Exercise 2.3 sho
 ```bash
 lab status
 kubectl get ns keda 2>/dev/null || echo "no keda yet"
-lab images m8                      # load KEDA's pre-pulled images into kind (about 1 min)
-cp -r ~/lab/course/m8 ~/lab/work/ && cd ~/lab/work/m8
+lab images m08                      # load KEDA's pre-pulled images into kind (about 1 min)
+cp -r ~/lab/course/m08 ~/lab/work/ && cd ~/lab/work/m08
 ```
 
 **Expected:** `4 of 4 nodes Ready` and `no keda yet`.
 
 **Why KEDA?** The HPA (M7) scales on CPU or memory, never below 1 replica. Work that arrives in a queue, a topic or on a schedule needs a different signal, and when the queue is empty the right number of workers is **zero**. KEDA adds both, without replacing the HPA.
 
+> **Your track in this module:** Exercise 1: your track · Exercise 2: your track · Exercise 3: your track · Exercise 4: no cluster needed · Break-fix challenge: your track.
+
 ## Exercise 1: Install KEDA and see what it adds
+
+**Where:** your track (kind or OKE)
+
+*In the story:* before you offer event-driven scaling to the warehouse team, see exactly what KEDA adds to a cluster.
+
+> **On OKE:** KEDA is already installed on OKE, once for the whole class (namespace `keda`, the instructor's). Don't install it there. Look at what it added instead: `kubectl get crd | grep keda.sh` and `kubectl api-resources --api-group=keda.sh`. You can't list the Pods in `keda`: that namespace isn't yours. The install itself is worth seeing once: do 1.1 on kind if you have time.
 
 ```bash
 ls ~/lab/charts/keda-*.tgz
@@ -81,6 +95,19 @@ Three Deployments, three jobs:
 The `external.metrics.k8s.io` APIService is served by KEDA: the same aggregation layer Metrics Server uses for `metrics.k8s.io` (M7).
 
 ## Exercise 2: Scale a worker on queue length, from zero (2.10)
+
+**Where:** your track (kind or OKE)
+
+*In the story:* order workers that run only while there are orders in the queue, and none at night.
+
+> **On OKE:** apply with your namespace in the queue address (the ScaledObject names the Redis Service by its full DNS name):
+>
+> ```bash
+> oke-yaml 01-queue.yaml | kubectl apply -f -
+> sed "s/queue.default.svc/queue.student$NN.svc/" 02-scaledobject.yaml | oke-yaml - | kubectl apply -f -
+> ```
+>
+> Your namespace allows 12 Pods: the queue plus at most 10 workers fit.
 
 **2.1 Queue and worker.**
 
@@ -199,6 +226,12 @@ The HPA has an `External` metric `s0-redis-jobs` (trigger 0, type redis, list `j
 
 ## Exercise 3: Scale on a schedule
 
+**Where:** your track (kind or OKE)
+
+*In the story:* the office dashboard only needs to run during office hours.
+
+> **On OKE:** `kubectl create deployment office --image=$(oke-yaml --image docker.io/library/nginx:stable) --replicas=0`, and `oke-yaml 03-cron.mine.yaml | kubectl apply -f -`.
+
 The trigger fires at the start of the next minute and stops three minutes later, in India time to match the trigger's `timezone` field.
 
 ```bash
@@ -233,6 +266,10 @@ and, from the watch (times added here for reading):
 
 ## Exercise 4: Where KEDA fits
 
+**Where:** no cluster needed
+
+*In the story:* which tool for which job: your answer when the next team asks for autoscaling.
+
 | Tool | Scales on | Min | Typical use |
 |---|---|---|---|
 | HPA (M7) | CPU, memory, custom metrics | 1 | web and API tiers |
@@ -244,6 +281,12 @@ and, from the watch (times added here for reading):
 On OKE you'd point the trigger at **OCI Queue**, **OCI Streaming** (Kafka API) or a database, with credentials from a `TriggerAuthentication` (secrets or workload identity) instead of an open Redis.
 
 ## Break-fix challenge
+
+**Where:** your track (kind or OKE)
+
+*In the story:* orders pile up in the queue, and no worker starts.
+
+> **On OKE:** in the patch, write `queue.student$NN.svc` for `queue.default.svc`. The operator log (`kubectl -n keda logs`) is the instructor's. You see the same error as events on your ScaledObject: `kubectl get events --field-selector involvedObject.name=worker`.
 
 ```bash
 kubectl patch scaledobject worker --type merge -p '{"spec":{"triggers":[{"type":"redis","metadata":{"address":"queue.default.svc.cluster.local:6380","listName":"jobs","listLength":"5"}}]}}'
@@ -275,6 +318,8 @@ Fix the port: `kubectl apply -f 02-scaledobject.yaml`. The first worker starts a
 
 </details>
 
+**Close the ticket (KG-108):** show the warehouse team the worker going from 0 to several Pods for 20 jobs and back to 0 (Exercise 2), and the scale on a clock for office hours (Exercise 3).
+
 ## Clean-up
 
 KEDA is a heavy component: remove it completely.
@@ -288,6 +333,8 @@ kubectl delete ns keda
 kubectl get crd | grep keda.sh || echo "KEDA CRDs gone"
 kubectl get apiservice | grep external.metrics || echo "external metrics API gone"
 ```
+
+> **On OKE:** run the first three lines in context `oke`. **Skip** `helm uninstall keda` and `kubectl delete ns keda` there: KEDA on OKE is shared by the class (and your rights stop you anyway).
 
 **Expected:** both checks print "gone" (Helm removes the CRDs with the chart). If CRDs remain, `kubectl get crd -o name | grep keda.sh | xargs kubectl delete`. A stale `external.metrics.k8s.io` APIService pointing at a deleted Service makes `kubectl` print discovery warnings for every command: `kubectl delete apiservice v1beta1.external.metrics.k8s.io`.
 

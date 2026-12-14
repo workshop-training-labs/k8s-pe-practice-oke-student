@@ -2,6 +2,12 @@
 
 Outline topic 4.5, plus the integrated security lab. You put Apache APISIX in front of the shop, route to it with a plain Ingress and with APISIX's own ApisixRoute, protect the API with keys and a rate limit, and finish with the pieces of M13 and M14 at the gateway: HTTPS from a cert-manager certificate, and Keycloak tokens checked before a request reaches the app.
 
+> **Ticket KG-115** · from: partnerships
+>
+> "Partners want our product API, with keys and fair limits, and the shop's own API must serve signed-in customers only."
+>
+> **Done when:** APISIX routes the shop, checks API keys, limits the rate, and accepts only TLS and valid tokens (Exercises 1-4).
+
 **Time:** about 2 hours.
 
 Key terms: [GLOSSARY.md#m15](../GLOSSARY.md#m15)
@@ -21,7 +27,14 @@ kubectl create namespace shop
 
 **What a gateway adds.** M9's Gateway and M10's mesh route traffic. An **API gateway** also applies **policy** at the edge: who may call (keys, tokens), how often (rate limits), over what (TLS). Apps behind it stay simple: they never see a request that failed those checks. APISIX's **Ingress Controller** watches Kubernetes objects (Ingress, ApisixRoute, ApisixConsumer, ApisixTls) and pushes the resulting configuration to APISIX; no database (etcd) is needed for that.
 
+> **Your track in this module:** Exercise 1: **kind** · Exercise 2: **kind** · Exercise 3: **kind** · Exercise 4: **kind** · Break-fix challenge: **kind**.
+> OKE track: this whole module runs on kind: `kubectl config use-context kind-lab` now, and back with `kubectl config use-context oke` at the end. Your prompt shows the context.
+
 ## Exercise 1: Install APISIX
+
+**Where:** kind, whatever your track
+
+*In the story:* partnerships wants a front door for the shop's API that partners can use safely.
 
 ```bash
 cat apisix-values.yaml
@@ -48,6 +61,10 @@ apisix   apisix.apache.org/apisix-ingress-controller   GatewayProxy.apisix.apach
 Two Pods: **APISIX** (the data plane, which handles every request) and the **controller**. The gateway listens on NodePorts 30080 (HTTP) and 30443 (HTTPS), which kind maps to the VM. The IngressClass `apisix` is how Ingress objects choose this controller. The Admin API (9180) is internal; its key is in the Secret `apisix-admin-credentials`, and the controller uses it.
 
 ## Exercise 2: Route to the shop
+
+**Where:** kind, whatever your track
+
+*In the story:* partners reach the shop through the gateway, not around it.
 
 **2.1 A plain Ingress.**
 
@@ -78,6 +95,10 @@ A standard Ingress, nothing APISIX-specific but `ingressClassName: apisix`. Rout
 **Predict:** you'll add an API route with a key. Will the page at `/` need the key too?
 
 ## Exercise 3: API keys and a rate limit
+
+**Where:** kind, whatever your track
+
+*In the story:* each partner gets a key, and no partner may flood the shop.
 
 **3.1 Create the key and the route.**
 
@@ -131,6 +152,10 @@ HTTP/1.1 401 Unauthorized
 No key: 401. A good key: five calls, then 429 until the minute is over (the headers tell the caller when). A wrong key: 401 with a different message. The page `/` is a different route (the Ingress) and stays open. The web app saw none of the refused requests.
 
 ## Exercise 4: Integrated security: TLS and tokens at the gateway
+
+**Where:** kind, whatever your track
+
+*In the story:* the shop's own API: HTTPS, and signed-in customers only (the token from Module 14).
 
 **4.1 HTTPS with a cert-manager certificate** (the lab CA from M13).
 
@@ -238,6 +263,10 @@ The same route, a different plugin: `openid-connect` in `bearer_only` mode check
 
 ## Break-fix challenge
 
+**Where:** kind, whatever your track
+
+*In the story:* a partner's calls suddenly fail after a gateway change.
+
 ```bash
 kubectl -n shop patch ingress web --type=merge -p '{"spec":{"ingressClassName":"nginx"}}'
 ```
@@ -266,6 +295,8 @@ kubectl -n shop patch ingress web --type=merge -p '{"spec":{"ingressClassName":"
 The page is back at once (200).
 
 </details>
+
+**Close the ticket (KG-115):** show partnerships a partner key that works, a missing key refused, the rate limit answering `429` (Exercise 3), and a request without a valid token refused at the gateway (Exercise 4).
 
 ## Clean-up
 

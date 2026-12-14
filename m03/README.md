@@ -2,9 +2,15 @@
 
 Outline topics 1.10 to 1.12. You give the web app the three probes and watch what each one does (and what it costs when it's wrong). Then you set requests and limits, see how the scheduler and the kernel enforce them, and turn a namespace into a team's space with a quota and defaults.
 
+> **Ticket KG-103** · from: on-call
+>
+> "The shop gets traffic before it's ready, and one noisy app can starve the rest. The storefront team also wants its own space, with limits."
+>
+> **Done when:** the web tier has the right probes, every Pod has requests and limits, and `storefront` has a quota and defaults (Exercises 1-3).
+
 **Time:** about 2 hours (Exercise 1: 50 min, Exercise 2: 35 min, Exercise 3: 20 min, break-fix: 15 min).
 
-Key terms: [GLOSSARY.md#m3](../GLOSSARY.md#m3)
+Key terms: [GLOSSARY.md#m03](../GLOSSARY.md#m03)
 
 **You need:** M2 done (the image `localhost/web:1.0` in kind). Everything runs on kind.
 
@@ -15,18 +21,18 @@ Key terms: [GLOSSARY.md#m3](../GLOSSARY.md#m3)
 ```bash
 lab status                         # cluster 'lab' with 4 of 4 nodes Ready?
 lab update                         # the app gained the M3 teaching hooks on 3 Dec
-lab start m3                       # only if you're behind, or your web image predates 3 Dec
-cp -r ~/lab/course/m3 ~/lab/work/ && cd ~/lab/work/m3
+lab start m03                       # only if you're behind, or your web image predates 3 Dec
+cp -r ~/lab/course/m03 ~/lab/work/ && cd ~/lab/work/m03
 ```
 
-**Expected** (`lab start m3`, when everything is already there):
+**Expected** (`lab start m03`, when everything is already there):
 
 ```
-Bringing your lab to the start of m3 (safe to run more than once)...
+Bringing your lab to the start of m03 (safe to run more than once)...
   - Metrics Server already installed
   - localhost/web:1.0 already in kind
 Catch-up finished: kind-lab, 4 nodes Ready.
-Ready for m3.
+Ready for m03.
 ```
 
 **The app's teaching hooks.** The web app has four switches, used only in this module. Each one affects a single Pod:
@@ -38,7 +44,30 @@ Ready for m3.
 | `POST /chaos/alloc?mb=N` | the app allocates and holds N MiB more memory |
 | `POST /chaos/burn?seconds=N` | one thread keeps a CPU busy for N seconds |
 
+> **Your track in this module:** Exercise 1: your track · Exercise 2: your track · Exercise 3: **kind** · Break-fix challenge: **kind**.
+> OKE track: exercises marked **kind** run in context `kind-lab` (`kubectl config use-context kind-lab`); switch back with `kubectl config use-context oke`. Your prompt shows the context.
+
 ## Exercise 1: Probes (1.10)
+
+**Where:** your track (kind or OKE)
+
+*In the story:* on-call's first complaint: the shop gets traffic before it's ready, and a hung Pod keeps getting customers.
+
+> **On OKE:**
+> - 1.1: skip `kubectl create namespace m3` and the `set-context` line: you stay in `student$NN`. Apply with `oke-yaml 01-redis.yaml | kubectl apply -f -`, and the same for every manifest in this exercise.
+> - `localhost:30080` is kind's port. On OKE, test from a client Pod inside the cluster, so traffic goes through the Service as it does on kind. Start it once:
+>
+>   ```bash
+>   kubectl run client --image=$(oke-yaml --image docker.io/curlimages/curl:latest) --command -- sleep 1d
+>   ```
+>
+>   Then wrap each test in `kubectl exec client -- sh -c '...'` and write `web-nodeport` for `localhost:30080`. For 1.2 and 1.3:
+>
+>   ```bash
+>   kubectl exec client -- sh -c 'for i in $(seq 40); do curl -s -o /dev/null -w "%{http_code}\n" --max-time 1 web-nodeport/healthz; sleep 0.5; done' | sort | uniq -c
+>   ```
+>
+>   and for 1.4: `kubectl exec client -- curl -s -X POST web-nodeport/chaos/liveness`.
 
 **1.1 A namespace for this module, and Redis.**
 
@@ -173,6 +202,16 @@ Probes can also be `exec` (run a command in the container), `tcpSocket` (is the 
 
 ## Exercise 2: Requests, limits and QoS (1.11)
 
+**Where:** your track (kind or OKE)
+
+*In the story:* the second complaint: one noisy app starves the rest. Every Pod states what it needs and where its limit is.
+
+> **On OKE:**
+> - 2.1: pick a node with `kubectl get nodes`, then `kubectl describe node <name>`. OKE nodes are real VMs, so you see that VM's own CPU and memory. The "Allocated resources" part lists every namespace's Pods and may be refused for you: that's RBAC (Module 12).
+> - 2.2: your namespace has a **LimitRange** (`kubectl describe limitrange lab-defaults`), so the Pod without `resources` gets default requests and limits and shows **Burstable**, not BestEffort. Exercise 3 explains why, on kind.
+> - 2.5: your namespace's quota allows 2 CPUs of requests, so the 6-CPU Pod is refused at once (`exceeded quota`) instead of staying `Pending`. Same idea, one step earlier: admission instead of the scheduler.
+> - If a Pod is refused with `exceeded quota ... pods`, delete the Exercise 1 web Deployment first.
+
 **2.1 What a node offers.**
 
 ```bash
@@ -282,23 +321,29 @@ kubectl delete pod too-big qos-guaranteed qos-burstable qos-besteffort mem-demo 
 
 ## Exercise 3: Namespaces, quotas and defaults (1.12)
 
+**Where:** kind, whatever your track
+
+*In the story:* the storefront team gets its own namespace, with a budget it can't overrun.
+
+> **OKE track:** do this on kind (`kubectl config use-context kind-lab`): it creates namespaces. Then look at the guard rails your OKE namespace already has: `kubectl --context oke describe quota,limitrange`.
+
 **3.1 A team namespace with guard rails.**
 
 ```bash
-kubectl apply -f 11-team-a.yaml
-kubectl describe resourcequota -n team-a
-kubectl describe limitrange -n team-a
+kubectl apply -f 11-storefront.yaml
+kubectl describe resourcequota -n storefront
+kubectl describe limitrange -n storefront
 ```
 
 **Expected:** a quota with every `Used` at 0 (`pods 6`, `requests.cpu 1`, `limits.memory 2Gi`, `services.nodeports 0` ...) and a LimitRange: default request `100m`/`96Mi`, default limit `250m`/`192Mi`, max `1`/`512Mi`.
 
-**3.2 Defaults filled in.** `12-team-a-web.yaml` has no `resources` section at all:
+**3.2 Defaults filled in.** `12-storefront-web.yaml` has no `resources` section at all:
 
 ```bash
-kubectl apply -f 12-team-a-web.yaml
-kubectl -n team-a rollout status deploy/web
-kubectl -n team-a get pod -l app=web -o jsonpath='{.items[0].spec.containers[0].resources}'; echo
-kubectl -n team-a describe resourcequota team-a-quota | tail -7
+kubectl apply -f 12-storefront-web.yaml
+kubectl -n storefront rollout status deploy/web
+kubectl -n storefront get pod -l app=web -o jsonpath='{.items[0].spec.containers[0].resources}'; echo
+kubectl -n storefront describe resourcequota storefront-quota | tail -7
 ```
 
 **Expected:** `{"limits":{"cpu":"250m","memory":"192Mi"},"requests":{"cpu":"100m","memory":"96Mi"}}`. The LimitRange admission plugin wrote them into the Pod when it was created. The quota shows `pods 2/6`, `requests.cpu 200m/1`.
@@ -306,34 +351,34 @@ kubectl -n team-a describe resourcequota team-a-quota | tail -7
 **3.3 Hit the quota.**
 
 ```bash
-kubectl -n team-a scale deploy/web --replicas=8
+kubectl -n storefront scale deploy/web --replicas=8
 sleep 5
-kubectl -n team-a get deploy,rs
-kubectl -n team-a get events --field-selector reason=FailedCreate -o custom-columns=OBJECT:.involvedObject.name,MESSAGE:.message | tail -1
+kubectl -n storefront get deploy,rs
+kubectl -n storefront get events --field-selector reason=FailedCreate -o custom-columns=OBJECT:.involvedObject.name,MESSAGE:.message | tail -1
 ```
 
 **Expected:** the Deployment says `6/8` and the ReplicaSet `DESIRED 8, CURRENT 6`, with:
 
 ```
-web-756c8c4496   Error creating: pods "web-756c8c4496-2kxg8" is forbidden: exceeded quota: team-a-quota, requested: pods=1, used: pods=6, limited: pods=6
+web-756c8c4496   Error creating: pods "web-756c8c4496-2kxg8" is forbidden: exceeded quota: storefront-quota, requested: pods=1, used: pods=6, limited: pods=6
 ```
 
 **Where to look:** the Deployment itself shows no error. The ReplicaSet's events have it, because the ReplicaSet creates the Pods. Admission errors land on whoever made the API call.
 
 ```bash
-kubectl -n team-a create service nodeport web --tcp=80:8080
-kubectl -n team-a run big --image=localhost/web:1.0 \
+kubectl -n storefront create service nodeport web --tcp=80:8080
+kubectl -n storefront run big --image=localhost/web:1.0 \
   --overrides='{"spec":{"containers":[{"name":"big","image":"localhost/web:1.0","resources":{"limits":{"memory":"1Gi"}}}]}}'
 ```
 
-**Expected:** both refused, for different reasons: `exceeded quota: team-a-quota, requested: services.nodeports=1, ... limited: services.nodeports=0` and `maximum memory usage per Container is 512Mi, but limit is 1Gi` (the LimitRange's `max`).
+**Expected:** both refused, for different reasons: `exceeded quota: storefront-quota, requested: services.nodeports=1, ... limited: services.nodeports=0` and `maximum memory usage per Container is 512Mi, but limit is 1Gi` (the LimitRange's `max`).
 
-**3.4 Namespaces are not walls.** Scale back, wait until only 2 Pods are left (Pods that are still terminating count against the quota), then call the `m3` app from `team-a`:
+**3.4 Namespaces are not walls.** Scale back, wait until only 2 Pods are left (Pods that are still terminating count against the quota), then call the `m3` app from `storefront`:
 
 ```bash
-kubectl -n team-a scale deploy/web --replicas=2
-kubectl -n team-a get pods                 # wait until 2 are listed
-kubectl -n team-a run probe -q --rm -i --restart=Never --image=docker.io/curlimages/curl:latest -- \
+kubectl -n storefront scale deploy/web --replicas=2
+kubectl -n storefront get pods                 # wait until 2 are listed
+kubectl -n storefront run probe -q --rm -i --restart=Never --image=docker.io/curlimages/curl:latest -- \
   curl -s -m 3 web-nodeport.m3.svc.cluster.local/healthz; echo
 ```
 
@@ -348,6 +393,10 @@ kubectl -n team-a run probe -q --rm -i --restart=Never --image=docker.io/curlima
 A quota on `requests.memory` with **no** LimitRange makes every Pod without a memory request fail with `must specify requests.memory`. That's one reason quotas and LimitRanges usually come together.
 
 ## Break-fix challenge (15 minutes)
+
+**Where:** kind, whatever your track
+
+*In the story:* another team copied the shop's manifests, and now their app is deployed but nobody can reach it.
 
 ```bash
 kubectl apply -f 90-breakfix.yaml
@@ -390,13 +439,22 @@ The quota needs room for **4** Pods, not 3: during the rolling update the new Re
 
 </details>
 
+**Close the ticket (KG-103):** show on-call a Pod that gets traffic only when it's ready and restarts when it hangs (Exercise 1), and give the storefront team its namespace with the quota and defaults you set (Exercise 3).
+
 ## Clean-up
 
 ```bash
-kubectl delete namespace m3 team-a shop
+kubectl delete namespace m3 storefront shop
 kubectl config set-context --current --namespace=default
 lab status
 ```
+
+> **On OKE:** don't delete your namespace. Delete what this module created there:
+>
+> ```bash
+> oke-yaml 01-redis.yaml 06-web-startup.yaml 07-qos.yaml 08-memory.yaml 09-cpu.yaml 10-too-big.yaml | kubectl delete --ignore-not-found -f -
+> kubectl delete pod client --ignore-not-found; kubectl delete secret redis-auth
+> ```
 
 **Expected:** the three namespaces are gone in about 10 seconds (deleting a namespace deletes everything in it), and your prompt shows `(kind-lab:default)` again. `localhost/web:1.0` stays loaded in kind for later modules.
 
@@ -405,13 +463,13 @@ lab status
 | Symptom | Likely cause | Fix |
 |---|---|---|
 | `kubectl run probe … --rm -i` prints nothing | the curl Pod finished before kubectl attached to it | run the same command again |
-| `curl -X POST .../chaos/...` returns `{"detail":"Not Found"}` | your `localhost/web:1.0` was built before 3 Dec | `lab update`, then `lab start m3` (it rebuilds and reloads the image) |
+| `curl -X POST .../chaos/...` returns `{"detail":"Not Found"}` | your `localhost/web:1.0` was built before 3 Dec | `lab update`, then `lab start m03` (it rebuilds and reloads the image) |
 | All web Pods `0/1`, 0 restarts | readiness fails: Redis down, or the `redis-auth` Secret is missing in `m3` | `kubectl get pods,secret`; `kubectl describe pod -l app=web \| grep -A2 Readiness`; redo 1.1 |
 | `kubectl port-forward` stops at once, or curl gets `Connection refused` on 8081/8082 | the app wasn't listening yet; port-forward exits on the first refused connection | `kubectl wait --for=condition=Ready pod/<name>`, then start the port-forward again |
 | `bind: address already in use` on 8081/8082 | a port-forward from an earlier try still runs | `jobs`, then `kill %1` (or `pkill -f 'port-forward'`) |
 | `kubectl top` says `metrics not available yet` | new Pod, Metrics Server scrapes every 15 s | wait 30-60 s; `kubectl top nodes` should work (M1 Ex 6) |
 | `kubectl rollout status` hangs after `05-web-slow.yaml` | that's the lesson: the new Pod never becomes ready | Ctrl+C and go on with 1.6 |
 | Liveness restarts Pods right after an apply in 1.4 | Pods still starting when you sent the POST, or an old Pod received it | wait until exactly 3 Pods are `1/1`, then POST again |
-| `kubectl run probe` says `AlreadyExists` | an earlier `probe` Pod was left behind | `kubectl -n team-a delete pod probe` |
-| `kubectl run probe` is `forbidden: exceeded quota` | Pods from the scale-down still terminating | wait until `kubectl -n team-a get pods` lists 2 |
+| `kubectl run probe` says `AlreadyExists` | an earlier `probe` Pod was left behind | `kubectl -n storefront delete pod probe` |
+| `kubectl run probe` is `forbidden: exceeded quota` | Pods from the scale-down still terminating | wait until `kubectl -n storefront get pods` lists 2 |
 | Everything goes to the wrong namespace | the context's namespace is still `m3` (or `default`) | look at the prompt; `kubectl config set-context --current --namespace=<ns>` |

@@ -2,11 +2,17 @@
 
 Outline topics 3.1 and 3.2. You look underneath a Service (EndpointSlices, kube-proxy rules, headless DNS, zone-aware routing, traffic policies), route traffic into kind with **Gateway API** (Envoy Gateway) including a 90/10 canary, then expose the web tier on OKE through your own **OCI Network Load Balancer**.
 
+> **Ticket KG-109** · from: marketing
+>
+> "The new storefront goes to 10% of customers first, on a proper address, not a node port."
+>
+> **Done when:** Gateway API sends 90/10 to two versions, and the shop has a real load balancer on OKE (Exercises 3-4).
+
 **Time:** about 2 hours (kind: 1 h 20 min; OKE: 40 min).
 
-Key terms: [GLOSSARY.md#m9](../GLOSSARY.md#m9)
+Key terms: [GLOSSARY.md#m09](../GLOSSARY.md#m09)
 
-**You need:** the baseline (kind cluster `lab`, `localhost/web:1.0` and `1.1` in kind; on OKE your namespace `student$NN`, OCIR repo `student$NN/web` and Secret `ocir-pull` from M2). Behind? `lab start m9`.
+**You need:** the baseline (kind cluster `lab`, `localhost/web:1.0` and `1.1` in kind; on OKE your namespace `student$NN`, OCIR repo `student$NN/web` and Secret `ocir-pull` from M2). Behind? `lab start m09`.
 
 ## Before you start
 
@@ -14,16 +20,29 @@ Key terms: [GLOSSARY.md#m9](../GLOSSARY.md#m9)
 
 ```bash
 lab status
-lab start m9                       # makes sure localhost/web:1.0 and 1.1 are current and in kind
+lab start m09                       # makes sure localhost/web:1.0 and 1.1 are current and in kind
 podman images localhost/web        # 1.0 and 1.1 with different IMAGE IDs
 kubectl config get-contexts        # kind-lab (current) and oke
-lab images m9                      # load Envoy Gateway's pre-pulled images into kind (about 1 min)
-cp -r ~/lab/course/m9 ~/lab/work/ && cd ~/lab/work/m9
+lab images m09                      # load Envoy Gateway's pre-pulled images into kind (about 1 min)
+cp -r ~/lab/course/m09 ~/lab/work/ && cd ~/lab/work/m09
 ```
 
 **Why Gateway API, not Ingress?** The community ingress-nginx controller was retired in March 2026: no more releases or security fixes. Kubernetes recommends Gateway API, which splits the job between roles (platform team: `GatewayClass` and `Gateway`; app teams: `HTTPRoute`) and expresses weights, header matches and rewrites in the API instead of controller-specific annotations. The same `HTTPRoute` works with Envoy Gateway, Istio (M10) and Oracle's documented Envoy Gateway setup on OKE.
 
+> **Your track in this module:** Exercise 1: your track · Exercise 2: **kind** · Exercise 3: your track · Exercise 4: **OKE** · Break-fix challenge: your track.
+> OKE track: exercises marked **kind** run in context `kind-lab` (`kubectl config use-context kind-lab`); switch back with `kubectl config use-context oke`. Your prompt shows the context.
+
 ## Exercise 1: What a Service really is (3.1)
+
+**Where:** your track (kind or OKE)
+
+*In the story:* before you send customers to a new version, know exactly what a Service does with each request.
+
+> **On OKE:**
+> - 1.1: `oke-yaml 01-app.yaml | kubectl apply -f -`.
+> - 1.3 reads kube-proxy's settings in `kube-system` and the rules on a node: kind only. Read it here and try it on kind.
+> - 1.4: the DNS Pod needs `--image=$(oke-yaml --image docker.io/curlimages/curl:latest)`, and every `.default.svc` name becomes `.student$NN.svc`.
+> - 1.5 is kind only: all OKE nodes here are in one zone, and the step pins a Pod to `lab-worker2`.
 
 **1.1 The app and its Services.**
 
@@ -135,6 +154,10 @@ kubectl patch svc web --type=json -p '[{"op":"remove","path":"/spec/trafficDistr
 
 ## Exercise 2: NodePort and externalTrafficPolicy (3.1)
 
+**Where:** kind, whatever your track
+
+*In the story:* how traffic enters at the nodes, and why the shop sometimes loses the customer's address.
+
 A NodePort opens the same port on **every** node. To see which node answers, you send requests to one node's IP from outside all nodes: `podman unshare --rootless-netns` runs a command inside Podman's network, where the kind nodes are plain IP addresses.
 
 ```bash
@@ -184,6 +207,23 @@ kubectl delete -f 04-nodeport.yaml
 ```
 
 ## Exercise 3: Gateway API with Envoy Gateway (3.2)
+
+**Where:** your track (kind or OKE)
+
+*In the story:* marketing's ask: the new storefront for 10% of customers, on a proper host name.
+
+> **On OKE:**
+> - Envoy Gateway is installed on OKE once for the class, with one shared GatewayClass, `envoy-shared`. It runs your Gateway's proxy **in your namespace**. Skip 3.1 (install) and the GatewayClass and EnvoyProxy in 3.2 (they are cluster-wide, the platform team's part). Apply only your Gateway:
+>
+>   ```bash
+>   yq 'select(.kind == "Gateway") | .spec.gatewayClassName = "envoy-shared"' 02-gateway.yaml | oke-yaml - | kubectl apply -f -
+>   kubectl get deploy,svc -l gateway.envoyproxy.io/owning-gateway-name=shop
+>   kubectl port-forward svc/$(kubectl get svc -l gateway.envoyproxy.io/owning-gateway-name=shop -o jsonpath='{.items[0].metadata.name}') 8081:80 &
+>   ```
+>
+>   Use `localhost:8081` wherever this exercise says `localhost:30080`. This is the split real platforms use: the platform team owns the GatewayClass, and each app team owns its Gateway and routes.
+> - 3.3: `oke-yaml 03-routes.yaml | kubectl apply -f -`.
+> - 3.5: the Envoy Deployment is in your namespace, so drop `-n envoy-gateway-system` from both commands.
 
 **3.1 Install Envoy Gateway from the pre-pulled chart.**
 
@@ -313,6 +353,10 @@ One virtual host for `shop.lab` on the Gateway's `http` listener, and one Envoy 
 
 ## Exercise 4: Your own load balancer on OKE (3.2)
 
+**Where:** OKE, whatever your track
+
+*In the story:* a real public address for the shop, from the cloud.
+
 Each student gets one OCI Network Load Balancer (NLB) for this exercise. The class has a quota of 40, so delete yours at the end.
 
 **4.1 Deploy behind an OCI Network Load Balancer.**
@@ -374,6 +418,12 @@ curl -s --max-time 5 http://$LB/api/info || echo "the NLB is gone"
 
 ## Break-fix challenge
 
+**Where:** your track (kind or OKE)
+
+*In the story:* after a change, customers get errors from the storefront's new address.
+
+> **On OKE:** use `localhost:8081` (the port-forward from Exercise 3) for `localhost:30080`, and fix with `oke-yaml 01-app.yaml | kubectl apply -f -`.
+
 Back on kind (`kubectl config current-context` says `kind-lab`), with the 50/50 split from 3.4:
 
 ```bash
@@ -391,6 +441,8 @@ Fix: `kubectl apply -f 01-app.yaml` (or patch the selector back to `v2`). The ne
 
 </details>
 
+**Close the ticket (KG-109):** show marketing the 90/10 split you measured in 3.4 on the host name `shop.lab`, and the public address of the shop's network load balancer on OKE (Exercise 4).
+
 ## Clean-up
 
 ```bash
@@ -403,13 +455,15 @@ kubectl get svc
 kubectl get crd -o name | grep -c gateway.networking.k8s.io
 ```
 
+> **On OKE:** in context `oke`: `kubectl delete gateway shop` and `kubectl delete -f 03-routes.yaml -f 01-app.yaml --ignore-not-found`, then `kill %1` for the port-forward. Skip the `helm uninstall`, namespace and CRD lines there: Envoy Gateway on OKE is shared by the class. Delete `web-nlb` (Exercise 4) if you haven't: it costs money.
+
 **Expected:** this takes about 3 minutes (the namespace waits for its Pods). Only `kubernetes` is left in `kubectl get svc`, and **10** Gateway API CRDs remain: they are standard Kubernetes APIs, and M10 uses them with Istio.
 
 ## Troubleshooting
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
-| Every request through the app takes 3-4 s | `localhost/web` built before 4 Dec 2026 (Redis client retried for 3.4 s) | `lab start m9`, then `kubectl rollout restart deploy/web-v1 deploy/web-v2` |
+| Every request through the app takes 3-4 s | `localhost/web` built before 4 Dec 2026 (Redis client retried for 3.4 s) | `lab start m09`, then `kubectl rollout restart deploy/web-v1 deploy/web-v2` |
 | v2 answers `"version":"1.0"` | `localhost/web:1.1` built before 4 Dec 2026 is a copy of 1.0 | same fix as above |
 | `curl localhost:30080` refuses | Gateway not Programmed yet, or another Service holds 30080 | `kubectl get gateway shop`; `kubectl get svc -A \| grep 30080` |
 | HTTPRoute `Accepted=False` | `parentRefs` name wrong, or the Gateway doesn't allow routes from this namespace | `kubectl describe httproute web` |

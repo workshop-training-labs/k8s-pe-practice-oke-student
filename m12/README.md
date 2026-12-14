@@ -2,6 +2,12 @@
 
 Outline topic 4.3. You find out who you are to the API server, give a ServiceAccount exactly the rights a deploy pipeline needs, create a human user with a certificate, let a Pod call the API with its own short-lived token, and fence a namespace with NetworkPolicies so only the frontend can reach the database.
 
+> **Ticket KG-112** · from: the auditors
+>
+> "Our CI pipeline is cluster-admin, and every service can reach Redis."
+>
+> **Done when:** the pipeline has exactly the rights it needs, a person signs in with a certificate, and only the web tier reaches Redis (Exercises 2-6).
+
 **Time:** about 1 hour 45 minutes.
 
 Key terms: [GLOSSARY.md#m12](../GLOSSARY.md#m12)
@@ -17,7 +23,16 @@ cp -r ~/lab/course/m12 ~/lab/work/ && cd ~/lab/work/m12
 
 **The three questions the API server asks about every request:** **Authentication**, who are you (client certificate, bearer token, OIDC)? **Authorization**, may you do this verb on this resource here (RBAC)? **Admission**, is the object acceptable (quotas, policies, webhooks, M3 and M13)? Kubernetes has no user database: users exist only as names inside certificates or tokens. ServiceAccounts are the one kind of identity Kubernetes stores itself.
 
+> **Your track in this module:** Exercise 1: your track · Exercise 2: your track · Exercise 3: **kind** · Exercise 4: your track · Exercise 5: **kind** · Exercise 6: your track · Break-fix challenge: your track.
+> OKE track: exercises marked **kind** run in context `kind-lab` (`kubectl config use-context kind-lab`); switch back with `kubectl config use-context oke`. Your prompt shows the context.
+
 ## Exercise 1: Who am I?
+
+**Where:** your track (kind or OKE)
+
+*In the story:* the auditors start with one question: who are you to this cluster, and what may you do?
+
+> **On OKE:** `kubectl auth whoami` shows your OCI user (OKE signs you in with an OCI token, `oci ce cluster generate-token`, not a client certificate). You can't list ClusterRoleBindings: that's cluster-wide. See what you may do instead: `kubectl auth can-i --list | head -20` and `kubectl get rolebinding` (your namespace's `admin` binding is the reason).
 
 ```bash
 kubectl auth whoami
@@ -43,17 +58,26 @@ You authenticate with a client certificate (`X509SHA256=…`) whose subject says
 
 ## Exercise 2: A ServiceAccount for a deploy pipeline (4.3)
 
+**Where:** your track (kind or OKE)
+
+*In the story:* the audit finding: "the CI pipeline is cluster-admin". Give it only what it needs.
+
+> **On OKE:**
+> - `oke-yaml 01-storefront.yaml | kubectl apply -f -`: the pipeline's ServiceAccount, Role and RoleBinding go in your namespace. Drop `-n storefront` from every command, and set `SA=system:serviceaccount:student$NN:deployer`.
+> - For the "another namespace" test, `-n default` still works: the answer is `no`.
+> - The context: `kubectl config set-context deployer@oke --cluster=$(kubectl config view --minify --context oke -o jsonpath='{.clusters[0].name}') --user=deployer --namespace=student$NN`, and use `--context deployer@oke`. Use `--image=$(oke-yaml --image docker.io/library/nginx:stable)` for `hello` (and the pull secret: `kubectl --context deployer@oke create deployment hello ... --dry-run=client -o yaml | oke-yaml - | kubectl --context deployer@oke apply -f -`).
+
 **2.1 Role and RoleBinding.**
 
 ```bash
-cat 01-team-a.yaml
-kubectl apply -f 01-team-a.yaml
-SA=system:serviceaccount:team-a:deployer
-kubectl auth can-i create deployments -n team-a --as=$SA
-kubectl auth can-i delete pods -n team-a --as=$SA
+cat 01-storefront.yaml
+kubectl apply -f 01-storefront.yaml
+SA=system:serviceaccount:storefront:deployer
+kubectl auth can-i create deployments -n storefront --as=$SA
+kubectl auth can-i delete pods -n storefront --as=$SA
 kubectl auth can-i create deployments -n default --as=$SA
-kubectl auth can-i get secrets -n team-a --as=$SA
-kubectl auth can-i --list -n team-a --as=$SA | head -12
+kubectl auth can-i get secrets -n storefront --as=$SA
+kubectl auth can-i --list -n storefront --as=$SA | head -12
 ```
 
 **Expected:** `yes`, `no`, `no`, `no`, then:
@@ -76,7 +100,7 @@ The Role's rules plus a few that every authenticated identity gets (self-subject
 **2.2 Use it for real, with a short-lived token.**
 
 ```bash
-TOKEN=$(kubectl -n team-a create token deployer --duration=1h)
+TOKEN=$(kubectl -n storefront create token deployer --duration=1h)
 echo $TOKEN | cut -d. -f2 | base64 -d 2>/dev/null | jq '{sub, aud, exp: (.exp|todate)}'
 kubectl --token=$TOKEN auth whoami | head -2
 ```
@@ -85,7 +109,7 @@ kubectl --token=$TOKEN auth whoami | head -2
 
 ```
 {
-  "sub": "system:serviceaccount:team-a:deployer",
+  "sub": "system:serviceaccount:storefront:deployer",
   "aud": [
     "https://kubernetes.default.svc.cluster.local"
   ],
@@ -99,7 +123,7 @@ The token is a JWT for the ServiceAccount, valid 1 hour. But `whoami` with `--to
 
 ```bash
 kubectl config set-credentials deployer --token=$TOKEN
-kubectl config set-context deployer@lab --cluster=kind-lab --user=deployer --namespace=team-a
+kubectl config set-context deployer@lab --cluster=kind-lab --user=deployer --namespace=storefront
 kubectl --context deployer@lab auth whoami | head -2
 kubectl --context deployer@lab create deployment hello --image=docker.io/library/nginx:stable
 kubectl --context deployer@lab rollout status deploy/hello
@@ -110,11 +134,11 @@ kubectl --context deployer@lab get nodes
 **Expected:**
 
 ```
-Username    system:serviceaccount:team-a:deployer
+Username    system:serviceaccount:storefront:deployer
 deployment.apps/hello created
 deployment "hello" successfully rolled out
-Error from server (Forbidden): secrets is forbidden: User "system:serviceaccount:team-a:deployer" cannot list resource "secrets" in API group "" in the namespace "team-a"
-Error from server (Forbidden): nodes is forbidden: User "system:serviceaccount:team-a:deployer" cannot list resource "nodes" in API group "" at the cluster scope
+Error from server (Forbidden): secrets is forbidden: User "system:serviceaccount:storefront:deployer" cannot list resource "secrets" in API group "" in the namespace "storefront"
+Error from server (Forbidden): nodes is forbidden: User "system:serviceaccount:storefront:deployer" cannot list resource "nodes" in API group "" at the cluster scope
 ```
 
 Read the error: it names the identity, verb, resource and namespace (or cluster scope), exactly what a missing rule needs. Check `auth whoami` whenever a permission test surprises you.
@@ -122,6 +146,10 @@ Read the error: it names the identity, verb, resource and namespace (or cluster 
 **Why it matters:** a CI/CD system (or Argo CD on Day 5) should never hold your admin kubeconfig. Give it a ServiceAccount scoped to the namespaces it deploys to, with short-lived tokens (`kubectl create token`, or OIDC federation from GitHub Actions/OCI DevOps) instead of long-lived secrets.
 
 ## Exercise 3: A human user with a client certificate (4.3)
+
+**Where:** kind, whatever your track
+
+*In the story:* a new colleague, Jane, needs read access with her own name on it, not a shared admin file.
 
 ```bash
 openssl genrsa -out jane.key 2048
@@ -157,9 +185,9 @@ The CSR goes from `Pending` to `Approved,Issued` (`kubectl get csr jane` again s
 
 ```bash
 kubectl config set-credentials jane --client-key=jane.key --client-certificate=jane.crt --embed-certs
-kubectl config set-context jane@lab --cluster=kind-lab --user=jane --namespace=team-a
+kubectl config set-context jane@lab --cluster=kind-lab --user=jane --namespace=storefront
 kubectl --context jane@lab get pods
-kubectl create rolebinding dev-view --clusterrole=view --group=dev -n team-a
+kubectl create rolebinding dev-view --clusterrole=view --group=dev -n storefront
 kubectl --context jane@lab get pods
 kubectl --context jane@lab auth whoami
 ```
@@ -167,7 +195,7 @@ kubectl --context jane@lab auth whoami
 **Expected:**
 
 ```
-Error from server (Forbidden): pods is forbidden: User "jane" cannot list resource "pods" in API group "" in the namespace "team-a"
+Error from server (Forbidden): pods is forbidden: User "jane" cannot list resource "pods" in API group "" in the namespace "storefront"
 rolebinding.rbac.authorization.k8s.io/dev-view created
 NAME                     READY   STATUS    RESTARTS   AGE
 hello-77f4776d96-67l5d   1/1     Running   0          2m
@@ -175,24 +203,30 @@ Username   jane
 Groups     [dev system:authenticated]
 ```
 
-First `Forbidden`: Jane is authenticated, not authorized. Then the Pod list, once the **group** `dev` has `view` in `team-a`. Binding groups rather than users means onboarding someone is just issuing them a credential with the right group.
+First `Forbidden`: Jane is authenticated, not authorized. Then the Pod list, once the **group** `dev` has `view` in `storefront`. Binding groups rather than users means onboarding someone is just issuing them a credential with the right group.
 
 **Why certificates are a poor fit for people:** they can't be revoked before they expire (Kubernetes has no CRL), and anyone with the key is Jane. Real clusters use OIDC (Keycloak in M14, OCI IAM on OKE) with short-lived tokens. Keep client certificates for break-glass admin access.
 
 ## Exercise 4: A Pod that calls the API (4.3)
 
+**Where:** your track (kind or OKE)
+
+*In the story:* some of the shop's own Pods call the API. Give them the least they need, and see the token they carry.
+
+> **On OKE:** `oke-yaml 02-pod-reader.yaml | kubectl apply -f -`, and drop `-n storefront` from the commands. The Pod's token is the same kind of projected token; only the issuer (`iss`) is OKE's.
+
 ```bash
 kubectl apply -f 02-pod-reader.yaml
-kubectl -n team-a wait --for=condition=Ready pod/inspector
-kubectl -n team-a exec inspector -- ls /var/run/secrets/kubernetes.io/serviceaccount/
-kubectl -n team-a exec inspector -- sh -c 'T=$(cat /var/run/secrets/kubernetes.io/serviceaccount/token); \
+kubectl -n storefront wait --for=condition=Ready pod/inspector
+kubectl -n storefront exec inspector -- ls /var/run/secrets/kubernetes.io/serviceaccount/
+kubectl -n storefront exec inspector -- sh -c 'T=$(cat /var/run/secrets/kubernetes.io/serviceaccount/token); \
   curl -s --cacert /var/run/secrets/kubernetes.io/serviceaccount/ca.crt -H "Authorization: Bearer $T" \
-  https://kubernetes.default.svc/api/v1/namespaces/team-a/pods | grep -o "\"kind\": \"PodList\""'
-kubectl -n team-a exec inspector -- sh -c 'T=$(cat /var/run/secrets/kubernetes.io/serviceaccount/token); \
+  https://kubernetes.default.svc/api/v1/namespaces/storefront/pods | grep -o "\"kind\": \"PodList\""'
+kubectl -n storefront exec inspector -- sh -c 'T=$(cat /var/run/secrets/kubernetes.io/serviceaccount/token); \
   curl -s -o /dev/null -w "%{http_code}\n" --cacert /var/run/secrets/kubernetes.io/serviceaccount/ca.crt -H "Authorization: Bearer $T" \
-  https://kubernetes.default.svc/api/v1/namespaces/team-a/secrets'
-kubectl -n team-a get pod inspector -o jsonpath='{.spec.volumes[0].projected.sources[0].serviceAccountToken}{"\n"}'
-kubectl -n team-a exec inspector -- cat /var/run/secrets/kubernetes.io/serviceaccount/token | cut -d. -f2 | base64 -d 2>/dev/null | jq -c '{sub, exp: (.exp|todate), pod: .["kubernetes.io"].pod.name}'
+  https://kubernetes.default.svc/api/v1/namespaces/storefront/secrets'
+kubectl -n storefront get pod inspector -o jsonpath='{.spec.volumes[0].projected.sources[0].serviceAccountToken}{"\n"}'
+kubectl -n storefront exec inspector -- cat /var/run/secrets/kubernetes.io/serviceaccount/token | cut -d. -f2 | base64 -d 2>/dev/null | jq -c '{sub, exp: (.exp|todate), pod: .["kubernetes.io"].pod.name}'
 ```
 
 **Expected:**
@@ -204,14 +238,18 @@ token
 "kind": "PodList"
 403
 {"expirationSeconds":3607,"path":"token"}
-{"sub":"system:serviceaccount:team-a:inspector","exp":"2027-12-03T23:37:23Z","pod":"inspector"}
+{"sub":"system:serviceaccount:storefront:inspector","exp":"2027-12-03T23:37:23Z","pod":"inspector"}
 ```
 
-The Pod list works (ClusterRole `view` bound in `team-a`); Secrets give `403` (`view` deliberately excludes Secrets). The token is **projected** and **bound** to this Pod: useless once the Pod is deleted. It asks for 3607 seconds, yet `exp` is a year away: the API server extends projected tokens by default (`--service-account-extend-token-expiration`) so that old clients which never re-read the file keep working, and it logs any use after the first hour. The kubelet still refreshes the file well before that: once 80% of the requested lifetime has passed (about 48 minutes here).
+The Pod list works (ClusterRole `view` bound in `storefront`); Secrets give `403` (`view` deliberately excludes Secrets). The token is **projected** and **bound** to this Pod: useless once the Pod is deleted. It asks for 3607 seconds, yet `exp` is a year away: the API server extends projected tokens by default (`--service-account-extend-token-expiration`) so that old clients which never re-read the file keep working, and it logs any use after the first hour. The kubelet still refreshes the file well before that: once 80% of the requested lifetime has passed (about 48 minutes here).
 
 **Why it matters:** every Pod gets a token by default, even if it never calls the API. For workloads that don't need it set `automountServiceAccountToken: false`: one less credential to steal if the container is compromised. On OKE, the same projected tokens are what **workload identity** exchanges for OCI credentials (no API keys in Pods).
 
 ## Exercise 5: Built-in and aggregated ClusterRoles
+
+**Where:** kind, whatever your track
+
+*In the story:* how the built-in roles grow when you add a new kind of object.
 
 ```bash
 kubectl get clusterrole view edit admin cluster-admin
@@ -226,6 +264,16 @@ kubectl get clusterrole -l rbac.authorization.k8s.io/aggregate-to-view=true -o n
 `view`, `edit` and `admin` are **aggregated**: their rules are collected from other ClusterRoles carrying labels like `rbac.authorization.k8s.io/aggregate-to-view: "true"`, so add-ons can extend them: Metrics Server (M5) added `pods.metrics.k8s.io` to `view` this way, and KEDA, Istio and Argo CD do the same. `view` has no Secrets; `edit` can read and write them, which is why `edit` effectively includes reading every ServiceAccount token in the namespace.
 
 ## Exercise 6: NetworkPolicy (4.3)
+
+**Where:** your track (kind or OKE)
+
+*In the story:* the second finding: "every service can reach Redis". Only the storefront may.
+
+> **On OKE:**
+> - Start from a namespace with nothing else running: `default-deny` cuts off **every** Pod in your namespace, not only this exercise's.
+> - `oke-yaml 03-netpol-app.yaml | kubectl apply -f -` and later `oke-yaml 04-netpol.yaml | kubectl apply -f -`; drop `-n shop`, and write `backend` for `backend.shop`.
+> - Skip the `outsider` lines: you have no second namespace. (Another student's namespace would do, with their permission; it's blocked the same way.)
+> - The class cluster enforces NetworkPolicy with Calico in policy-only mode next to Flannel. If `intruder` still gets `PONG` after `04-netpol.yaml`, tell the instructor: with Flannel alone, OKE stores the policies and enforces none of them, which is worth knowing before an audit.
 
 **6.1 Wide open first.**
 
@@ -286,6 +334,12 @@ Policies are **additive allow-lists** per Pod: once any policy selects a Pod for
 
 ## Break-fix challenge
 
+**Where:** your track (kind or OKE)
+
+*In the story:* after a policy "clean-up", the storefront can't find Redis any more.
+
+> **On OKE:** drop `-n shop`. The break-fix only breaks where NetworkPolicy is enforced (see Exercise 6).
+
 ```bash
 kubectl -n shop delete networkpolicy allow-dns
 kubectl -n shop exec frontend -- timeout 10 redis-cli -h backend PING; echo "exit $?"
@@ -299,17 +353,21 @@ The frontend can no longer reach the backend (`exit 124` after 10 seconds), alth
 
 </details>
 
+**Close the ticket (KG-112):** answer both audit findings with evidence: `kubectl auth can-i --list --as=$SA` for the pipeline (Exercise 2), and the three `redis-cli` results after `04-netpol.yaml` (Exercise 6).
+
 ## Clean-up
 
 ```bash
 kubectl -n default delete pod outsider
-kubectl delete ns shop team-a
+kubectl delete ns shop storefront
 kubectl delete csr jane
 kubectl config delete-context jane@lab; kubectl config delete-user jane
 kubectl config delete-context deployer@lab; kubectl config delete-user deployer
 rm -f jane.key jane.csr jane.crt
 kubectl config current-context
 ```
+
+> **On OKE:** in context `oke`: `oke-yaml 04-netpol.yaml 03-netpol-app.yaml 02-pod-reader.yaml 01-storefront.yaml | kubectl delete --ignore-not-found -f -`, `kubectl delete deploy hello --ignore-not-found` and `kubectl config delete-context deployer@oke`. Skip the namespace and CSR lines there.
 
 **Expected** (about 45 seconds): the last line says `kind-lab`. Deleting a namespace deletes its Roles, RoleBindings, ServiceAccounts (and their tokens) and NetworkPolicies with it.
 

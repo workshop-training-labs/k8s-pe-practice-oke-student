@@ -1,6 +1,6 @@
 # M10: from YAML to the mesh, box by box
 
-This page follows one call from the `client` Pod to a `web` Pod inside the mesh. It shows which line of `01-mesh-app.yaml`, `02-traffic.yaml`, `03-resilience.yaml` and `04-security.yaml` creates or changes each box. Read it with the [M10 guide](README.md) open. Names and IPs are examples from the guide's Expected output; your Pod hashes and IPs will differ. It's the mesh counterpart of the [M9 gateway map](../m9/gateway-map.md).
+This page follows one call from the `client` Pod to a `web` Pod inside the mesh. It shows which line of `01-mesh-app.yaml`, `02-traffic.yaml`, `03-resilience.yaml` and `04-security.yaml` creates or changes each box. Read it with the [M10 guide](README.md) open. Names and IPs are examples from the guide's Expected output; your Pod hashes and IPs will differ. It's the mesh counterpart of the [M9 gateway map](../m09/gateway-map.md).
 
 **The big difference from M9:** in M9 there was **one** Envoy at the edge of the cluster (north-south traffic). In M10 there are **two Envoys on every call**, one inside each Pod (east-west traffic between services). The **caller's** Envoy makes the routing decision, and the **receiver's** Envoy enforces security.
 

@@ -2,7 +2,7 @@
 # Sourced, never run on its own. Every function only adds what is missing, so a
 # setup.sh that uses them is safe to run twice. Runs as 'student', no sudo.
 #
-# Tested with m3/setup.sh on a lab VM (3 Dec 2026).
+# Tested with m03/setup.sh on a lab VM (3 Dec 2026).
 
 set -Eeuo pipefail
 COURSE="${COURSE:-$HOME/lab/course}"
@@ -62,7 +62,7 @@ cu_redis() {              # M2 Exercise 5.1: redis-auth Secret + Redis Deploymen
     kubectl -n "$ns" create secret generic redis-auth \
       --from-literal=REDIS_PASSWORD="$(openssl rand -hex 12)" >/dev/null
   fi
-  kubectl -n "$ns" apply -f "$COURSE/m2/04-redis.yaml" >/dev/null
+  kubectl -n "$ns" apply -f "$COURSE/m02/04-redis.yaml" >/dev/null
   kubectl -n "$ns" rollout status deploy/redis --timeout=120s >/dev/null
   say "Redis running in $ns"
 }

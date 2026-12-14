@@ -2,9 +2,15 @@
 
 Outline topics 2.1 to 2.3. You follow a Pod from Pending to Terminated, see why some Pods take 30 seconds to die, tune a rolling update until it drops zero requests, and drain a node without taking the app down.
 
+> **Ticket KG-105** · from: the storefront team
+>
+> "Every release drops a few orders, and node maintenance takes the shop down."
+>
+> **Done when:** a rollout drops zero requests and a node drains without downtime (Exercises 3-4).
+
 **Time:** about 1 hour 45 minutes.
 
-Key terms: [GLOSSARY.md#m5](../GLOSSARY.md#m5)
+Key terms: [GLOSSARY.md#m05](../GLOSSARY.md#m05)
 
 **You need:** the baseline from M1 and M2 (kind cluster, Metrics Server, `localhost/web:1.0` and `1.1` in kind).
 
@@ -14,17 +20,26 @@ Key terms: [GLOSSARY.md#m5](../GLOSSARY.md#m5)
 
 ```bash
 lab status                         # 4 of 4 nodes Ready? If not: lab cluster
-podman exec lab-worker crictl images | grep localhost/web     # 1.0 and 1.1? If not: lab start m5
-cp -r ~/lab/course/m5 ~/lab/work/ && cd ~/lab/work/m5
+podman exec lab-worker crictl images | grep localhost/web     # 1.0 and 1.1? If not: lab start m05
+cp -r ~/lab/course/m05 ~/lab/work/ && cd ~/lab/work/m05
 ```
 
+> **Your track in this module:** Exercise 1: your track · Exercise 2: your track · Exercise 3: your track · Exercise 4: **kind** · Break-fix challenge: **kind**.
+> OKE track: exercises marked **kind** run in context `kind-lab` (`kubectl config use-context kind-lab`); switch back with `kubectl config use-context oke`. Your prompt shows the context.
+
 ## Exercise 1: Labels, selectors and the orphan trick (2.3)
+
+**Where:** your track (kind or OKE)
+
+*In the story:* before you change how the shop is released, learn how Kubernetes decides which Pods are "the shop": labels, not names.
+
+> **On OKE:** apply with `oke-yaml`: `oke-yaml ~/lab/course/m02/04-redis.yaml 01-web.yaml | kubectl apply -f -` (create the `redis-auth` Secret first, as below). For the field selector, take a node name from `kubectl get nodes`: OKE nodes are named by IP, not `lab-worker`.
 
 **1.1 Create the app.** The same two tiers as M2, with the settings this module tunes.
 
 ```bash
 kubectl create secret generic redis-auth --from-literal=REDIS_PASSWORD="$(openssl rand -hex 12)"
-kubectl apply -f ~/lab/course/m2/04-redis.yaml
+kubectl apply -f ~/lab/course/m02/04-redis.yaml
 kubectl apply -f 01-web.yaml
 kubectl rollout status deploy/web
 kubectl get pods --show-labels
@@ -83,6 +98,12 @@ kubectl delete $POD
 ```
 
 ## Exercise 2: How a Pod starts, crashes and stops (2.1)
+
+**Where:** your track (kind or OKE)
+
+*In the story:* orders get lost when a Pod dies badly. See how a Pod starts, crashes and stops, and how long it gets to finish its work.
+
+> **On OKE:** `oke-yaml 02-shutdown.yaml | kubectl apply -f -`, and the same for `03-crash.yaml`. The timings are the same: grace periods are kubelet behaviour, not kind's.
 
 **2.1 Phases and conditions.**
 
@@ -175,6 +196,16 @@ kubectl delete -f 03-crash.yaml -f 02-shutdown.yaml --ignore-not-found
 ```
 
 ## Exercise 3: Rollouts you can trust (2.2)
+
+**Where:** your track (kind or OKE)
+
+*In the story:* the storefront team's complaint. Measure how many requests a release drops today, then make it zero.
+
+> **On OKE:**
+> - The load Pod: `--image=$(oke-yaml --image docker.io/curlimages/curl:latest)`.
+> - Every `web=localhost/web:X` becomes `web=$(oke-yaml --image localhost/web:X)` (1.1 is in OCIR since Module 2, Exercise 4; 9.9 doesn't exist, on purpose).
+> - Every `kubectl apply -f 01-web.yaml` becomes `oke-yaml 01-web.yaml | kubectl apply -f -`.
+> - On OKE the three nodes are separate VMs, so a dropped request is a real one: the zero-drop result in 3.1 matters even more here.
 
 **3.1 Measure a rolling update.** The requests come from a client Pod inside the cluster, like real callers of a Service. (From the VM, `localhost:30080` goes through rootless Podman's port forwarder, which in our tests hid refused connections: the same rollout showed 0 errors from the VM and 30% failures inside the cluster.)
 
@@ -302,6 +333,20 @@ kubectl delete pod load --now          # a bare Pod would block 'kubectl drain' 
 
 ## Exercise 4: Draining a node with a PodDisruptionBudget (2.2)
 
+**Where:** kind, whatever your track
+
+*In the story:* node maintenance must not take the shop down.
+
+> **OKE track:** this runs on kind, and kind doesn't have the shop yet. Put it there first, then do 4.1:
+>
+> ```bash
+> kubectl config use-context kind-lab
+> kubectl create secret generic redis-auth --from-literal=REDIS_PASSWORD="$(openssl rand -hex 12)"
+> kubectl apply -f ~/lab/course/m02/04-redis.yaml -f 01-web.yaml && kubectl rollout status deploy/web
+> ```
+>
+> Why not on OKE? Its nodes are shared by the whole class: draining one moves everyone's Pods. That's why a platform team asks for a PDB from every team before a maintenance window.
+
 **4.1 Without a PDB.**
 
 ```bash
@@ -382,6 +427,10 @@ kubectl get pods -l app=web -o wide
 
 ## Break-fix challenge
 
+**Where:** kind, whatever your track
+
+*In the story:* a well-meant PDB now blocks the operations team's maintenance window.
+
 Run this, then make `kubectl drain lab-worker3 --ignore-daemonsets --delete-emptydir-data --timeout=60s` succeed **without deleting the PDB**.
 
 ```bash
@@ -402,24 +451,28 @@ Uncordon the node (`kubectl uncordon lab-worker3`) before you try again.
 
 </details>
 
+**Close the ticket (KG-105):** show the storefront team two results: `300 200` in 3.1 (a release that drops nothing) and the drain in 4.2 that kept the shop answering. Those two settings (probes with preStop, and a PDB) are what you'd ask every team for.
+
 ## Clean-up
 
 ```bash
 kubectl uncordon lab-worker lab-worker2 lab-worker3 2>/dev/null
 kubectl delete -f 04-pdb.yaml -f 01-web.yaml --ignore-not-found
-kubectl delete -f ~/lab/course/m2/04-redis.yaml --ignore-not-found
+kubectl delete -f ~/lab/course/m02/04-redis.yaml --ignore-not-found
 kubectl delete secret redis-auth --ignore-not-found
 kubectl delete pod -l course=k8s-pe --ignore-not-found
 kubectl delete pod load --ignore-not-found
 kubectl get nodes                              # all Ready, none SchedulingDisabled
 ```
 
+> **OKE track:** run the clean-up twice: in context `oke` (the `uncordon` line does nothing there and can be skipped), then in `kind-lab` for what Exercise 4 put there.
+
 ## Troubleshooting
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
 | web Pods `0/1 Running`, never Ready | Redis or `redis-auth` missing: `/readyz` needs Redis | `kubectl get pods -l app=redis`; redo 1.1 |
-| `ErrImagePull` for `localhost/web:1.1` | 1.1 not loaded into kind | `lab start m5` |
+| `ErrImagePull` for `localhost/web:1.1` | 1.1 not loaded into kind | `lab start m05` |
 | curl loop shows only `000` | `web-nodeport` missing, or no web Pod Ready | `kubectl get svc web-nodeport; kubectl get pods -l app=web` |
 | 3.2 shows no errors | the loop ran from the VM (`localhost:30080`), or the restart came after the loop ended | run the loop with `kubectl exec load`, and start the restart within a few seconds |
 | `drain`: `cannot delete Pods that declare no controller … default/load` | the `load` Pod from Exercise 3 is still there | `kubectl delete pod load` |

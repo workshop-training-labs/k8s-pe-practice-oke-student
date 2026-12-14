@@ -35,12 +35,27 @@ ssh -i ~/.ssh/k8s-pe-student -o ServerAliveInterval=30 -L 13389:127.0.0.1:3389 s
 |---|---|
 | Your own kind cluster (1 control plane + 3 workers) | context `kind-lab` |
 | The shared OKE cluster (from Module 2) | context `oke`, your namespace `studentNN` |
-| Your image in OCIR | `hyd.ocir.io/<tenancy-namespace>/studentNN/web` |
+| Your image in OCIR | `ocir.ap-hyderabad-1.oci.oraclecloud.com/<tenancy-namespace>/studentNN/web` |
 | Your seat number in the shell | `$NN` (set once in Module 1) |
 
 - The prompt shows `(context:namespace)`. **Look at it before every `kubectl` command.**
 - Switch: `kubectl config use-context kind-lab`, or add `--context oke` to one command.
 - On OKE you can only change things in your own namespace. Anything cluster-wide happens on kind.
+
+**Your track** (on your seat card): **kind** = your own kind cluster; **OKE** = the shared OKE cluster from Module 2 on.
+Every exercise starts with a **Where:** line:
+
+| Where line | Run it on |
+|---|---|
+| your track (kind or OKE) | kind track: `kind-lab`. OKE track: `oke`; an **On OKE** note shows any step that differs |
+| kind, whatever your track | `kind-lab`: it needs a whole cluster (nodes, cluster-wide objects or installs). OKE-track students keep their kind cluster for these |
+| OKE, whatever your track | `oke`: it exists only on OCI |
+| kind and OKE side by side | both: every command names its cluster with `--context` (Module 4) |
+| no cluster needed | reading or discussion |
+
+- **OKE track, Module 2:** do Exercise 1, then Exercises 8 and 9 (connect to OKE, push your image to OCIR), then go back to Exercise 2.
+- **Swap after Module 10:** the tracks swap once; the instructor tells you when.
+- **Switching:** to kind at any time; to OKE, ask the instructor first (the OKE cluster has room for about half the class).
 
 ## 4. Rules that save time
 

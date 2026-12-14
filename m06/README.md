@@ -2,9 +2,15 @@
 
 Outline topics 2.4 to 2.7. You steer Pods onto (and away from) nodes and zones, dedicate a node with a taint, run an agent on every node, start a Pod with no API server involved, and watch a high-priority Pod push a low-priority one off a full node.
 
+> **Ticket KG-106** · from: finance and the data team
+>
+> "The nightly reports job slows the shop down. Give it its own node, and keep the shop spread out so one node can't take it down."
+>
+> **Done when:** Pods land where you decide: spread, kept apart, on a dedicated node, or on every node (Exercises 1-7).
+
 **Time:** about 1 hour 45 minutes.
 
-Key terms: [GLOSSARY.md#m6](../GLOSSARY.md#m6)
+Key terms: [GLOSSARY.md#m06](../GLOSSARY.md#m06)
 
 **You need:** the kind cluster from M1 (its three workers carry zone labels `zone-a`, `zone-b`, `zone-c`). No catch-up script: this module uses only pre-pulled images.
 
@@ -15,7 +21,7 @@ Key terms: [GLOSSARY.md#m6](../GLOSSARY.md#m6)
 ```bash
 lab status
 kubectl get nodes -L topology.kubernetes.io/zone
-cp -r ~/lab/course/m6 ~/lab/work/ && cd ~/lab/work/m6
+cp -r ~/lab/course/m06 ~/lab/work/ && cd ~/lab/work/m06
 ```
 
 **Expected:**
@@ -39,7 +45,25 @@ Avoid `kubectl get events … | tail -1` here: events stay for an hour, so the l
 
 **How the scheduler decides.** For every Pending Pod: **filter** the nodes that can't run it (resources, taints, node selectors, required affinity, spread constraints), then **score** the rest (preferred affinity, spreading, image locality, balance) and bind the Pod to the best one. Everything in this module is an input to one of those two steps.
 
+> **Your track in this module:** Exercise 1: your track · Exercise 2: your track · Exercise 3: your track · Exercise 4: **kind** · Exercise 5: your track · Exercise 6: **kind** · Exercise 7: **kind** · Break-fix challenge: **kind**.
+> OKE track: exercises marked **kind** run in context `kind-lab` (`kubectl config use-context kind-lab`); switch back with `kubectl config use-context oke`. Your prompt shows the context.
+
 ## Exercise 1: Node selectors and node affinity (2.4)
+
+**Where:** your track (kind or OKE)
+
+*In the story:* the data team wants its jobs in the zone next to its data. Steer Pods onto the nodes you choose.
+
+> **On OKE:**
+> - Hyderabad has one availability domain, so every OKE node has the same `topology.kubernetes.io/zone`. The unit OCI spreads VMs over inside it is the **fault domain** (label `oci.oraclecloud.com/fault-domain`, see Module 4). Apply the manifest with fault domains instead of zones:
+>
+>   ```bash
+>   kubectl get nodes -L oci.oraclecloud.com/fault-domain
+>   sed -e 's#topology.kubernetes.io/zone#oci.oraclecloud.com/fault-domain#g' -e 's/zone-a/FAULT-DOMAIN-1/g' -e 's/zone-b/FAULT-DOMAIN-2/g' 01-affinity.yaml | oke-yaml - | kubectl apply -f -
+>   ```
+>
+>   **Expected:** all 4 Pods on the node(s) in `FAULT-DOMAIN-2`.
+> - The two `kubectl label node` lines are kind only (the nodes are shared): read them, and see on kind what they show.
 
 **1.1 Required and preferred.**
 
@@ -91,6 +115,12 @@ kubectl delete -f 01-affinity.yaml
 
 ## Exercise 2: Pod affinity and anti-affinity (2.4)
 
+**Where:** your track (kind or OKE)
+
+*In the story:* the shop's replicas must not share a node, and each one wants its cache next to it.
+
+> **On OKE:** `oke-yaml 02-anti-affinity.yaml | kubectl apply -f -`. The anti-affinity counts only Pods in your namespace, so other students don't get in your way. The cap in 2.2 is the number of OKE worker nodes (`kubectl get nodes`): with more than 3 nodes, the fourth Pod runs.
+
 **2.1 One per node, and a cache next to each.**
 
 ```bash
@@ -132,6 +162,18 @@ kubectl delete -f 02-anti-affinity.yaml
 ```
 
 ## Exercise 3: Topology spread constraints (2.4)
+
+**Where:** your track (kind or OKE)
+
+*In the story:* one node or one zone going down must not take the whole shop with it.
+
+> **On OKE:** spread over fault domains instead of zones, as in Exercise 1:
+>
+> ```bash
+> sed 's#topology.kubernetes.io/zone#oci.oraclecloud.com/fault-domain#' 03-spread.yaml | oke-yaml - | kubectl apply -f -
+> ```
+>
+> The `cordon` step is kind only. On a real cloud cluster a failed fault domain does the same thing to your Pods.
 
 ```bash
 cat 03-spread.yaml
@@ -184,6 +226,10 @@ kubectl delete -f 03-spread.yaml
 ```
 
 ## Exercise 4: Taints and tolerations (2.5)
+
+**Where:** kind, whatever your track
+
+*In the story:* finance's nightly reports job gets a node of its own, and nothing else may land there.
 
 **4.1 What's already tainted.**
 
@@ -254,6 +300,12 @@ kubectl label node lab-worker3 dedicated-
 
 ## Exercise 5: DaemonSets (2.6)
 
+**Where:** your track (kind or OKE)
+
+*In the story:* security wants an agent on every node, including nodes added later.
+
+> **On OKE:** `oke-yaml 05-daemonset.yaml | kubectl apply -f -`. A DaemonSet is an ordinary namespaced object, so you may run one: one agent per OKE worker (no control-plane nodes: Oracle runs those). Step 5.2 labels nodes, so it is kind only. On OKE, read it and compare: the platform team would label the node pool instead, so every new node gets the label.
+
 ```bash
 kubectl apply -f 05-daemonset.yaml
 kubectl get ds node-agent
@@ -306,6 +358,10 @@ kubectl label node lab-worker lab-worker2 agent-
 
 ## Exercise 6: Static Pods (2.7)
 
+**Where:** kind, whatever your track
+
+*In the story:* how the cluster's own parts start before any API server exists. Good to know before you're on call for a cluster.
+
 A static Pod is a manifest file the **kubelet** runs on its own, without the API server. The control plane itself starts this way (M1).
 
 ```bash
@@ -337,6 +393,10 @@ sleep 15; kubectl get pods | grep static-web; podman exec lab-worker2 crictl ps 
 **Why it matters:** this is how kubeadm and kind run the API server, etcd, scheduler and controller manager. On OKE you never see them: the managed control plane is Oracle's.
 
 ## Exercise 7: Priority and preemption (2.4)
+
+**Where:** kind, whatever your track
+
+*In the story:* when the cluster is full, the shop must win over the reports job.
 
 Fill `lab-worker3` with low-priority Pods, then ask for a high-priority one that doesn't fit.
 
@@ -373,6 +433,10 @@ kubectl delete -f 07-high.mine.yaml -f 07-priority.mine.yaml
 
 ## Break-fix challenge
 
+**Where:** kind, whatever your track
+
+*In the story:* someone tainted every worker for a front-end migration, and now nothing new starts.
+
 Run this, then get the Deployment to 3 running Pods **without changing the Deployment**.
 
 ```bash
@@ -391,6 +455,8 @@ Describe one of the Pending Pods (see "Reading a scheduling failure"): `0/4 node
 kubectl delete deploy stuck
 ```
 
+**Close the ticket (KG-106):** show finance the reports job alone on its node (Exercise 4), the shop spread so one node can't take it down (Exercises 2-3), and the shop winning when the cluster is full (Exercise 7).
+
 ## Clean-up
 
 ```bash
@@ -398,6 +464,8 @@ kubectl delete priorityclass lab-low lab-high --ignore-not-found
 kubectl get nodes -o custom-columns=NAME:.metadata.name,TAINTS:.spec.taints,UNSCHED:.spec.unschedulable
 kubectl get nodes -L topology.kubernetes.io/zone,dedicated,agent
 ```
+
+> **On OKE:** each exercise on OKE deleted its own objects. Check with `kubectl get deploy,ds,pods`: only the shop from earlier modules (if you kept it) should be left.
 
 **Expected:** only the control plane has a taint, no node is unschedulable (`UNSCHED <none>`), zones are back to a/b/c and the `DEDICATED` and `AGENT` columns are empty.
 

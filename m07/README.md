@@ -2,11 +2,17 @@
 
 Outline topics 2.8 and 2.9. You take apart the Helm release you installed in M1, follow a CPU number from the kubelet to `kubectl top`, then let an HPA scale the web tier up under load and back down when it stops.
 
+> **Ticket KG-107** · from: the storefront team lead
+>
+> "Black Friday is in two weeks. Last year the shop fell over at 9 a.m. We need it to grow with the traffic and shrink at night, without someone watching it."
+>
+> **Done when:** the web tier scales out under load and back in when it stops (Exercise 4).
+
 **Time:** about 1 hour 30 minutes.
 
-Key terms: [GLOSSARY.md#m7](../GLOSSARY.md#m7)
+Key terms: [GLOSSARY.md#m07](../GLOSSARY.md#m07)
 
-**You need:** the baseline (kind cluster, Metrics Server from M1, `localhost/web:1.0` in kind). Behind? `lab start m7`.
+**You need:** the baseline (kind cluster, Metrics Server from M1, `localhost/web:1.0` in kind). Behind? `lab start m07`.
 
 All outputs below are real: a lab VM with a fresh kind cluster, 3 December 2026. Names with random suffixes and timestamps will differ on yours.
 
@@ -18,7 +24,7 @@ All outputs below are real: a lab VM with a fresh kind cluster, 3 December 2026.
 lab status
 helm list -n kube-system
 kubectl top nodes
-cp -r ~/lab/course/m7 ~/lab/work/ && cd ~/lab/work/m7
+cp -r ~/lab/course/m07 ~/lab/work/ && cd ~/lab/work/m07
 ```
 
 **Expected:**
@@ -35,7 +41,14 @@ lab-worker3         9m           0%       231Mi           0%
 
 `REVISION` may be higher if you upgraded the release since M1; that's fine as long as `STATUS` is `deployed`.
 
+> **Your track in this module:** Exercise 1: **kind** · Exercise 2: your track · Exercise 3: your track · Exercise 4: your track · Break-fix challenge: **kind**.
+> OKE track: exercises marked **kind** run in context `kind-lab` (`kubectl config use-context kind-lab`); switch back with `kubectl config use-context oke`. Your prompt shows the context.
+
 ## Exercise 1: What a Helm release really is (2.8)
+
+**Where:** kind, whatever your track
+
+*In the story:* the platform installs most shared tools with Helm. Before Black Friday, know what a Helm release really is.
 
 **1.1 Chart, values, release.**
 
@@ -194,6 +207,12 @@ DESCRIPTION: Dry run complete
 
 ## Exercise 2: Where `kubectl top` numbers come from (2.9)
 
+**Where:** your track (kind or OKE)
+
+*In the story:* the autoscaler decides on these numbers. Know where they come from and how old they are.
+
+> **On OKE:** `kubectl top nodes` and `kubectl top pods` work on OKE. The raw call through `/api/v1/nodes/<node>/proxy/` is refused: talking to a node's kubelet is a cluster-admin right. Use `kubectl get --raw /apis/metrics.k8s.io/v1beta1/nodes` instead, which is the Metrics Server's own answer. `kubectl top pods -A` shows OKE's own add-ons in `kube-system` (no API server or etcd: Oracle runs those).
+
 ```bash
 kubectl get apiservice v1beta1.metrics.k8s.io
 kubectl get --raw /apis/metrics.k8s.io/v1beta1/nodes | jq -c '.items[] | {node: .metadata.name, cpu: .usage.cpu, mem: .usage.memory}'
@@ -226,6 +245,12 @@ The pipeline: the **kubelet** measures containers (through containerd and cgroup
 
 ## Exercise 3: Run the web tier with resource requests
 
+**Where:** your track (kind or OKE)
+
+*In the story:* give the storefront an honest CPU request: the autoscaler counts in percent of it.
+
+> **On OKE:** `oke-yaml 01-web.yaml | kubectl apply -f -`. For the `curl`, run `kubectl port-forward svc/web-nodeport 8081:80 &` and use `localhost:8081` (stop it with `kill %1` after Exercise 3).
+
 ```bash
 kubectl apply -f 01-web.yaml
 kubectl rollout status deploy/web
@@ -247,6 +272,19 @@ web-f8876446b-6st9n   60m          39Mi
 The first sample includes start-up; a minute later the idle Pod uses `2m`. The CPU request is 50m: that's what "100%" means to the HPA, so the idle Pod is at 4%.
 
 ## Exercise 4: Autoscale on CPU (2.9)
+
+**Where:** your track (kind or OKE)
+
+*In the story:* the Black Friday rehearsal.
+
+> **On OKE:** generate the load inside the cluster: a port-forward reaches only one Pod, so new replicas would get no traffic. Instead of `ab` in terminal B, run:
+>
+> ```bash
+> kubectl run load --rm -i --restart=Never --image=$(oke-yaml --image docker.io/curlimages/curl:latest) -- \
+>   sh -c 'timeout 180 sh -c "while true; do for i in \$(seq 20); do curl -s -o /dev/null web-nodeport/healthz & done; wait; done"; true'
+> ```
+>
+> The shape is the same (scale out under load, back in 60 s after it stops), but the replica count may differ from the kind numbers: OKE nodes are bigger, and the load is lighter than `ab`.
 
 **4.1 Create the HPA.**
 
@@ -340,6 +378,12 @@ kubectl describe hpa web | sed -n '/Events/,$p'
 
 ## Break-fix challenge
 
+**Where:** kind, whatever your track
+
+*In the story:* a teammate "tidied up" the Deployment, and autoscaling quietly stopped.
+
+> **OKE track:** do this one on kind. On OKE it doesn't break: your namespace has a LimitRange (`kubectl --context oke describe limitrange lab-defaults`) that gives every container a default CPU request, so the HPA keeps working. That's exactly why a platform team sets defaults per namespace.
+
 ```bash
 kubectl patch deploy web --type=json -p '[{"op":"remove","path":"/spec/template/spec/containers/0/resources"}]'
 kubectl rollout status deploy/web
@@ -389,6 +433,8 @@ Look at `Conditions`, not only `Events`: `ScalingActive False … FailedGetResou
 
 </details>
 
+**Close the ticket (KG-107):** show the storefront team lead the replicas going up under load and back down when it stops (Exercise 4), and the one setting nobody may remove: the CPU request (break-fix).
+
 ## Clean-up
 
 Metrics Server stays: it's part of the baseline.
@@ -399,11 +445,13 @@ helm history metrics-server -n kube-system | tail -1      # deployed
 kubectl -n kube-system get deploy metrics-server          # 1/1
 ```
 
+> **On OKE:** run the `kubectl delete` line in context `oke` too. Metrics Server on OKE is Oracle's add-on: there is no Helm release to check there.
+
 ## Troubleshooting
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
-| `kubectl top` says `Metrics API not available` | Metrics Server not running, or upgraded without `--reuse-values` (lost `--kubelet-insecure-tls`) | `helm get values metrics-server -n kube-system`; `helm rollback metrics-server 1 -n kube-system`, or `lab start m7` (reinstalls it with the right value) |
+| `kubectl top` says `Metrics API not available` | Metrics Server not running, or upgraded without `--reuse-values` (lost `--kubelet-insecure-tls`) | `helm get values metrics-server -n kube-system`; `helm rollback metrics-server 1 -n kube-system`, or `lab start m07` (reinstalls it with the right value) |
 | `helm upgrade` fails with `another operation (install/upgrade/rollback) is in progress` | an interrupted upgrade left the release `pending-upgrade` | `helm history metrics-server -n kube-system`; `helm rollback metrics-server <last deployed> -n kube-system` |
 | `--dry-run=server` says `pending-upgrade`, `REVISION: 4` | that's what it would do; nothing was saved | `helm history` still ends at the last real revision |
 | HPA `TARGETS <unknown>` for more than a minute | no CPU request, or Metrics Server down | `kubectl describe hpa web`, read `Conditions` |

@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# oke-yaml - print a lab manifest ready for the shared OKE cluster (the OKE track).
+#
+#   oke-yaml 06-web.yaml | kubectl --context oke apply -f -
+#   oke-yaml 04-redis.yaml 06-web.yaml | less          # look before you apply
+#   kubectl create deployment hello --image=localhost/web:1.0 --dry-run=client -o yaml | oke-yaml - | kubectl apply -f -
+#   oke-yaml --image localhost/web:1.1                 # just the OKE name of one image
+#
+# What it changes (nothing else):
+#   1. image localhost/web:<tag>  -> your OCIR repository  ocir.ap-hyderabad-1.oci.oraclecloud.com/<tenancy>/studentNN/web:<tag>
+#      (push it first: Module 2, Exercise 9)
+#   2. every other image          -> the class mirror      (same registry)/<tenancy>/k8s-pe-lab/<path>:<tag>
+#      (Docker Hub limits the whole OKE cluster to 100 pulls per 6 hours, so OKE pulls from OCIR)
+#   3. metadata.namespace removed  -> the object goes to your namespace studentNN (the context's default)
+#   4. Namespace objects dropped   -> on OKE you have exactly one namespace
+#   5. Pods and Pod templates get imagePullSecrets: ocir-pull (your OCIR login, Module 2, Exercise 9.5)
+#   6. ServiceAccount subjects of RoleBindings point at your namespace
+#   7. fixed nodePort numbers removed -> OKE picks a free one (on a shared cluster each number can be used once)
+#
+# Needs: $NN (your seat, set in Module 1), yq, and the OCI CLI (for the tenancy namespace),
+# or set OCIR_NS yourself. Optional: OCIR_HOST (default ocir.ap-hyderabad-1.oci.oraclecloud.com, the name you
+# logged in to in Module 2; the ocir-pull Secret only works for that name), OKE_MIRROR (default k8s-pe-lab).
+set -euo pipefail
+
+usage() { sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; }
+[[ "${1:-}" == -h || "${1:-}" == --help ]] && { usage; exit 0; }
+[[ $# -ge 1 ]] || { usage; exit 1; }
+[[ -n "${NN:-}" ]] || { echo "oke-yaml: \$NN is not set (your seat number, Module 1: echo 'export NN=07' >> ~/.bashrc)" >&2; exit 1; }
+[[ "$1" == --image ]] && { [[ $# -eq 2 ]] || { echo "oke-yaml: --image needs one image name" >&2; exit 1; }; }
+[[ "$1" == --image ]] || for f in "$@"; do [[ "$f" == - || -r "$f" ]] || { echo "oke-yaml: cannot read $f" >&2; exit 1; }; done
+
+if [[ -z "${OCIR_NS:-}" ]]; then
+  OCIR_NS=$(oci os ns get --query data --raw-output 2>/dev/null) \
+    || { echo "oke-yaml: could not get the tenancy namespace (is the OCI CLI set up? Module 2, Exercise 8). Or: export OCIR_NS=<namespace>" >&2; exit 1; }
+fi
+REG="${OCIR_HOST:-ocir.ap-hyderabad-1.oci.oraclecloud.com}/${OCIR_NS}"
+export OWN="${REG}/student${NN}/web:"
+export MIR="${REG}/${OKE_MIRROR:-k8s-pe-lab}/"
+
+MAP='sub("^localhost/web:"; strenv(OWN)) |
+      sub("^docker\.io/library/"; strenv(MIR)) |
+      sub("^(docker\.io|ghcr\.io|quay\.io|registry\.k8s\.io|cr\.fluentbit\.io)/"; strenv(MIR))'
+if [[ "$1" == --image ]]; then IMG="$2" yq -n "strenv(IMG) | $MAP"; exit; fi
+
+yq eval-all '
+  select(.kind != "Namespace") |
+  del(.metadata.namespace) |
+  (.. | select(tag == "!!map" and has("image") and (.image | tag) == "!!str") | .image) |= ('"$MAP"') |
+  with(select(.kind == "Pod"); .spec.imagePullSecrets = [{"name": "ocir-pull"}]) |
+  with(select(.spec.template.spec != null); .spec.template.spec.imagePullSecrets = [{"name": "ocir-pull"}]) |
+  with(select(.subjects != null); (.subjects[] | select(.kind == "ServiceAccount") | .namespace) = "student" + strenv(NN)) |
+  with(select(.kind == "Service" and .spec.ports != null); del(.spec.ports[].nodePort))
+' "$@"

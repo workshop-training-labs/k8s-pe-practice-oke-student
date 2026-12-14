@@ -1,4 +1,4 @@
-# M3 - Redis, the dependency the web tier's readiness probe checks (same as m2/04-redis.yaml)
+# M3 - Redis, the dependency the web tier's readiness probe checks (same as m02/04-redis.yaml)
 apiVersion: apps/v1
 kind: Deployment
 metadata:
