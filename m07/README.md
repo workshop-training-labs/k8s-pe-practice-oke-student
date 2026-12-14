@@ -435,6 +435,12 @@ Look at `Conditions`, not only `Events`: `ScalingActive False … FailedGetResou
 
 **Close the ticket (KG-107):** show the storefront team lead the replicas going up under load and back down when it stops (Exercise 4), and the one setting nobody may remove: the CPU request (break-fix).
 
+## End of Day 2 at Kestrel Goods
+
+> The Black Friday rehearsal went green: the web tier grew with the load and shrank back when it stopped. Then the warehouse team writes, at 18:05: "Great for the shop. But our order workers run all night, waiting for orders that arrive in bursts. Can they sleep until there is work?"
+>
+> **Tomorrow's first ticket:** KG-108.
+
 ## Clean-up
 
 Metrics Server stays: it's part of the baseline.

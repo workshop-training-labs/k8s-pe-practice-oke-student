@@ -2,6 +2,12 @@
 
 Outline topics: 1.1 Why orchestration, 1.2 Architecture, 1.13 Networking model, plus a preview of 2.7 Static Pods.
 
+> **Your first day at Kestrel Goods**
+>
+> You've just joined the platform team of Kestrel Goods, a made-up online shop. The storefront, orders and warehouse teams all ship to the shop's Kubernetes platform, and today that platform is held together by hand: one cluster, a lot of `kubectl`, and nobody quite sure what happens when something breaks. Black Friday, the shop's busiest day, is two weeks away.
+>
+> By Friday the shop will run on the platform you build this week: from Git, through a gateway, with sign-in, logs and autoscaling. On Friday you launch release 1.1 on it. You have a lab VM with your own cluster, and your first ticket is waiting.
+
 > **Ticket KG-101** · from: the platform lead
 >
 > "Welcome to the platform team. Before you touch anything shared, get your own lab cluster and learn how it works, including what happens when its control plane breaks."

@@ -310,6 +310,12 @@ The Pod is Ready about 8 seconds later.
 
 **Close the ticket (KG-111):** give the orders team PostgreSQL with its own disk per replica that survives a Pod restart (Exercise 4), and your storage choice with its price from Exercise 5.
 
+## End of Day 3 at Kestrel Goods
+
+> Orders now survive a restart. Then compliance writes: "The external auditors arrive tomorrow at 9. Their first question is always the same: who, and what, can do what in your cluster? And where are the passwords kept?"
+>
+> **Tomorrow's first ticket:** KG-112.
+
 ## Clean-up
 
 ```bash

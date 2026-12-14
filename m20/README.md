@@ -413,6 +413,10 @@ sleep 60; kubectl -n logging logs deploy/log-sink | grep -c lost-
 
 ## Wrap-up
 
+> **Launch day, 18:00 at Kestrel Goods**
+>
+> Release 1.1 is live. It came in from Git, through the gateway, behind sign-in, and it scaled through the evening without anyone watching it. When the three incidents hit, you found each one from the logs and metrics you set up yourselves. On Monday you joined a shop run by hand; tonight it runs on a platform, and you built every part of it.
+
 Go back to your Exercise 1 table and correct it. Then, in two sentences each: what would you automate first in your own platform, and what would you keep as a manual, reviewed step?
 
 ## Clean-up

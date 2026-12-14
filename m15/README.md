@@ -298,6 +298,12 @@ The page is back at once (200).
 
 **Close the ticket (KG-115):** show partnerships a partner key that works, a missing key refused, the rate limit answering `429` (Exercise 3), and a request without a valid token refused at the gateway (Exercise 4).
 
+## End of Day 4 at Kestrel Goods
+
+> Partners have their API keys, the audit findings are closed, and staff sign in with the company directory. At 18:10 the cloud provider emails: "Your Kubernetes minor version reaches end of support next month." The platform lead forwards it with one line: "Tomorrow morning, without downtime. Then we launch."
+>
+> **Tomorrow's first ticket:** KG-116.
+
 ## Clean-up
 
 ```bash
