@@ -12,7 +12,7 @@ Outline topics 3.1 and 3.2. You look underneath a Service (EndpointSlices, kube-
 
 Key terms: [GLOSSARY.md#m09](../GLOSSARY.md#m09)
 
-**You need:** the baseline (kind cluster `lab`, `localhost/web:1.0` and `1.1` in kind; on OKE your namespace `student$NN`, OCIR repo `student$NN/web` and Secret `ocir-pull` from M2). Behind? `lab start m09`.
+**You need:** the baseline (kind cluster `lab`, `localhost/web:1.0` and `1.1` in kind; on OKE your namespace `student$NN`, OCIR repo `$BATCH/student$NN/web` and Secret `ocir-pull` from M2). Behind? `lab start m09`.
 
 ## Before you start
 

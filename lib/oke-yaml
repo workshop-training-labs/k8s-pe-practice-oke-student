@@ -7,7 +7,7 @@
 #   oke-yaml --image localhost/web:1.1                 # just the OKE name of one image
 #
 # What it changes (nothing else):
-#   1. image localhost/web:<tag>  -> your OCIR repository  ocir.ap-hyderabad-1.oci.oraclecloud.com/<tenancy>/studentNN/web:<tag>
+#   1. image localhost/web:<tag>  -> your OCIR repository  ocir.ap-hyderabad-1.oci.oraclecloud.com/<tenancy>/<batch>/studentNN/web:<tag>
 #      (push it first: Module 2, Exercise 9)
 #   2. every other image          -> the class mirror      (same registry)/<tenancy>/k8s-pe-lab/<path>:<tag>
 #      (Docker Hub limits the whole OKE cluster to 100 pulls per 6 hours, so OKE pulls from OCIR)
@@ -17,7 +17,7 @@
 #   6. ServiceAccount subjects of RoleBindings point at your namespace
 #   7. fixed nodePort numbers removed -> OKE picks a free one (on a shared cluster each number can be used once)
 #
-# Needs: $NN (your seat, set in Module 1), yq, and the OCI CLI (for the tenancy namespace),
+# Needs: $BATCH and $NN (the VM sets both from its name), yq, and the OCI CLI (for the tenancy namespace),
 # or set OCIR_NS yourself. Optional: OCIR_HOST (default ocir.ap-hyderabad-1.oci.oraclecloud.com, the name you
 # logged in to in Module 2; the ocir-pull Secret only works for that name), OKE_MIRROR (default k8s-pe-lab).
 set -euo pipefail
@@ -25,7 +25,7 @@ set -euo pipefail
 usage() { sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; }
 [[ "${1:-}" == -h || "${1:-}" == --help ]] && { usage; exit 0; }
 [[ $# -ge 1 ]] || { usage; exit 1; }
-[[ -n "${NN:-}" ]] || { echo "oke-yaml: \$NN is not set (your seat number, Module 1: echo 'export NN=07' >> ~/.bashrc)" >&2; exit 1; }
+[[ -n "${NN:-}" && -n "${BATCH:-}" ]] || { echo "oke-yaml: \$BATCH or \$NN is not set (the VM sets both from its name; open a new terminal, Module 1 step 4)" >&2; exit 1; }
 [[ "$1" == --image ]] && { [[ $# -eq 2 ]] || { echo "oke-yaml: --image needs one image name" >&2; exit 1; }; }
 [[ "$1" == --image ]] || for f in "$@"; do [[ "$f" == - || -r "$f" ]] || { echo "oke-yaml: cannot read $f" >&2; exit 1; }; done
 
@@ -34,7 +34,7 @@ if [[ -z "${OCIR_NS:-}" ]]; then
     || { echo "oke-yaml: could not get the tenancy namespace (is the OCI CLI set up? Module 2, Exercise 8). Or: export OCIR_NS=<namespace>" >&2; exit 1; }
 fi
 REG="${OCIR_HOST:-ocir.ap-hyderabad-1.oci.oraclecloud.com}/${OCIR_NS}"
-export OWN="${REG}/student${NN}/web:"
+export OWN="${REG}/${BATCH}/student${NN}/web:"
 export MIR="${REG}/${OKE_MIRROR:-k8s-pe-lab}/"
 
 MAP='sub("^localhost/web:"; strenv(OWN)) |

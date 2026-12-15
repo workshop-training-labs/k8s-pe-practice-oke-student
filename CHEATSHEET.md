@@ -36,7 +36,7 @@ ssh -i ~/.ssh/k8s-pe-student -o ServerAliveInterval=30 -L 13389:127.0.0.1:3389 s
 | Your own kind cluster (1 control plane + 3 workers) | context `kind-lab` |
 | The shared OKE cluster (from Module 2) | context `oke`, your namespace `studentNN` |
 | Your image in OCIR | `ocir.ap-hyderabad-1.oci.oraclecloud.com/<tenancy-namespace>/studentNN/web` |
-| Your seat number in the shell | `$NN` (set once in Module 1) |
+| Your batch and seat number in the shell | `$BATCH`, `$NN` (the VM sets both from its name) |
 
 - The prompt shows `(context:namespace)`. **Look at it before every `kubectl` command.**
 - Switch: `kubectl config use-context kind-lab`, or add `--context oke` to one command.

@@ -47,11 +47,11 @@ ssh -i ~/.ssh/k8s-pe-student -o ServerAliveInterval=30 -L 13389:127.0.0.1:3389 s
 whoami; hostname; free -g | head -2
 lab help
 
-# 4. Once only: save your two-digit seat number (from your slip) for all later labs
-echo 'export NN=07' >> ~/.bashrc && source ~/.bashrc
+# 4. Your batch and two-digit seat number: the VM sets them from its name, later labs use them
+echo "$BATCH $NN"
 ```
 
-**Expected:** `student`, then the VM name (`lab-vm-<n>`), then about 31 GB of total memory.
+**Expected:** `student`, then the VM name (`vm` and your seat number, `vm07`), then about 31 GB of total memory, and in step 4 your batch and seat (`k8s-pe-27jan 07`), the same as on your slip.
 
 For the desktop, start the Remote Desktop client and connect to `localhost:13389` as `student` with the same password. Run the lab from a terminal in either window: SSH or the desktop's terminal.
 
