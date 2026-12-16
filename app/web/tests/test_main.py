@@ -79,3 +79,47 @@ def test_chaos_alloc_holds_memory(client):
 def test_chaos_burn_returns_at_once(client):
     c, m, g = client
     assert c.post("/chaos/burn?seconds=1").json()["burning_seconds"] == 1
+
+
+# --- M07 / M10 hooks ---------------------------------------------------------------
+def _reload(monkeypatch, tmp_path, **env):
+    for k in ("METRICS", "ERROR_RATE", "OTEL_EXPORTER_OTLP_ENDPOINT"):
+        monkeypatch.delenv(k, raising=False)
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setenv("GREETING_FILE", str(tmp_path / "none.txt"))
+    from prometheus_client import REGISTRY     # a reload would register the same metrics twice
+    for col in [c for c in list(REGISTRY._collector_to_names) if type(c).__name__ in ("Counter", "Histogram")]:
+        REGISTRY.unregister(col)
+    import app.main as m; importlib.reload(m)
+    m._redis = fakeredis.FakeRedis(decode_responses=True)
+    return TestClient(m.app), m
+
+def test_hooks_off_by_default(monkeypatch, tmp_path):
+    c, m = _reload(monkeypatch, tmp_path)
+    assert c.get("/metrics").status_code == 404
+    assert all(c.get("/api/info").status_code == 200 for _ in range(50))
+    assert not m.OTEL
+
+def test_metrics_counts_by_route_template(monkeypatch, tmp_path):
+    c, m = _reload(monkeypatch, tmp_path, METRICS="on")
+    c.get("/"); c.get("/api/info"); c.get("/api/info?delay=0")
+    body = c.get("/metrics").text
+    assert 'http_requests_total{method="GET",route="/api/info",status="200"} 2.0' in body
+    assert 'http_request_duration_seconds_bucket{le="0.005",method="GET",route="/"}' in body
+    assert 'route="/metrics"' not in body
+
+def test_error_rate_one_always_fails_and_is_counted(monkeypatch, tmp_path):
+    c, m = _reload(monkeypatch, tmp_path, ERROR_RATE="1", METRICS="on")
+    assert c.get("/").status_code == 500 and c.get("/api/info").status_code == 500
+    assert c.get("/healthz").status_code == 200 and c.get("/readyz").status_code == 200   # probes stay green
+    assert 'route="/api/info",status="500"} 1.0' in c.get("/metrics").text
+
+def test_error_rate_fraction(monkeypatch, tmp_path):
+    c, m = _reload(monkeypatch, tmp_path, ERROR_RATE="0.2")
+    bad = sum(c.get("/api/info").status_code == 500 for _ in range(500))
+    assert 50 <= bad <= 150
+
+def test_otel_on_app_still_works_without_collector(monkeypatch, tmp_path):
+    c, m = _reload(monkeypatch, tmp_path, OTEL_EXPORTER_OTLP_ENDPOINT="http://127.0.0.1:9", OTEL_SERVICE_NAME="web")
+    assert m.OTEL and c.get("/api/info").status_code == 200   # nothing listens on :9: export fails, app doesn't
