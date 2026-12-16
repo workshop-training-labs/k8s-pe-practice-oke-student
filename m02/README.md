@@ -361,13 +361,13 @@ kubectl expose deployment web --name=web-lb --type=LoadBalancer --port=80 --targ
 kubectl get svc web-lb
 ```
 
-**Expected:** `EXTERNAL-IP <pending>` forever. kind has no cloud controller to create a load balancer. On OKE, the same YAML creates an OCI Load Balancer (Day 3, M9).
+**Expected:** `EXTERNAL-IP` shows `<pending>` for a few seconds, then an address such as `10.89.0.6`. A small controller on your VM, cloud-provider-kind, plays the part a cloud plays: it sees the LoadBalancer Service and starts a load balancer container for it. That address lives on your VM's Podman network, so only your VM can reach it. On OKE, the same YAML creates a real OCI Load Balancer with a public IP (Day 3, M9).
 
 | Type | Reachable from | In this lab |
 |---|---|---|
 | ClusterIP | inside the cluster | `web`, `redis` |
 | NodePort | every node's IP, port 30000–32767 | `web-nodeport` on 30080, mapped to your VM |
-| LoadBalancer | outside, via a cloud LB | `web-lb` stays pending on kind |
+| LoadBalancer | outside, via a cloud LB | `web-lb` gets an address from cloud-provider-kind on kind |
 
 ```bash
 kubectl delete svc web-lb
