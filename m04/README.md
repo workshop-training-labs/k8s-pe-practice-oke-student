@@ -16,7 +16,7 @@ Key terms: [GLOSSARY.md#m04](../GLOSSARY.md#m04)
 
 ## Before you start
 
-**Starting state:** kind cluster `lab` (M1), the `oke` context in your kubeconfig and a working OCI CLI (M2 Exercise 8), and on OKE your namespace `student$NN` with the `ocir-pull` Secret and the image `student$NN/web:1.0` in OCIR (M2 Exercise 9). M4 has no catch-up script: `lab start m04` prints "no catch-up step". The break-fix also needs `localhost/web:1.0` inside kind (M2 Exercise 1.5). If you ran `lab cluster` since M2, load it again: `rm -f /tmp/web-1.0.tar && podman save localhost/web:1.0 -o /tmp/web-1.0.tar && kind load image-archive /tmp/web-1.0.tar --name lab`.
+**Starting state:** kind cluster `lab` (M1), the `oke` context in your kubeconfig and a working OCI CLI (M2 Exercise 8), and on OKE your namespace `student$NN` with the `ocir-pull` Secret and the image `$BATCH/student$NN/web:1.0` in OCIR (M2 Exercise 9). M4 has no catch-up script: `lab start m04` prints "no catch-up step". The break-fix also needs `localhost/web:1.0` inside kind (M2 Exercise 1.5). If you ran `lab cluster` since M2, load it again: `rm -f /tmp/web-1.0.tar && podman save localhost/web:1.0 -o /tmp/web-1.0.tar && kind load image-archive /tmp/web-1.0.tar --name lab`.
 
 ```bash
 lab status                         # cluster 'lab' with 4 of 4 nodes Ready?
@@ -212,7 +212,7 @@ oci ce cluster get --cluster-id "$CLUSTER" --output table --query 'data.{name:na
 +-----------------+------------+--------------------+------------------+------------------------+---------+
 | cni             | name       | public             | type             | upgrades               | version |
 +-----------------+------------+--------------------+------------------+------------------------+---------+
-| FLANNEL_OVERLAY | k8s-pe-oke | 129.225.77.33:6443 | ENHANCED_CLUSTER | ['v1.37.0', 'v1.37.1'] | v1.36.4 |
+| FLANNEL_OVERLAY | k8s-pe-27jan-oke | 129.225.77.33:6443 | ENHANCED_CLUSTER | ['v1.37.0', 'v1.37.1'] | v1.36.4 |
 +-----------------+------------+--------------------+------------------+------------------------+---------+
 etag: <hash>--gzip
 ```
@@ -547,7 +547,7 @@ kubectl --context oke apply -f portable-oke.yaml
    ```bash
    REG=ocir.ap-hyderabad-1.oci.oraclecloud.com; NS=$(oci os ns get --query data --raw-output)
    sed -i -e '/^  namespace: m04/d' -e '/nodeSelector:/,+1d' \
-          -e "s#image: localhost/web:1.0#image: $REG/$NS/student$NN/web:1.0#" portable-oke.yaml
+          -e "s#image: localhost/web:1.0#image: $REG/$NS/$BATCH/student$NN/web:1.0#" portable-oke.yaml
    sed -i 's#^    spec:#    spec:\n      imagePullSecrets:\n      - name: ocir-pull#' portable-oke.yaml
    kubectl --context oke apply -f portable-oke.yaml
    kubectl --context oke rollout status deploy/portable

@@ -12,7 +12,7 @@ All outline topics, and the course overview's "How the tools fit together". No n
 
 Key terms: [GLOSSARY.md#m20](../GLOSSARY.md#m20)
 
-**You need:** your VM, the OKE context `oke`, the OCIR repos from M2 and M18 (`student$NN/web`, `student$NN/charts/shop`) and `~/lab/work/m19/shop-deploy/` from M19 (the setup recreates it if missing). Run `lab start m20` first: it installs the platform (about 3 minutes).
+**You need:** your VM, the OKE context `oke`, the OCIR repos from M2 and M18 (`$BATCH/student$NN/web`, `$BATCH/student$NN/charts/shop`) and `~/lab/work/m19/shop-deploy/` from M19 (the setup recreates it if missing). Run `lab start m20` first: it installs the platform (about 3 minutes).
 
 ## The picture
 
@@ -294,11 +294,11 @@ Back to 1 replica (values-dev.yaml): self-heal. Check your Exercise 1 answer.
 NS=$(oci os ns get --query data --raw-output)
 REG=ocir.ap-hyderabad-1.oci.oraclecloud.com
 read -rsp 'Auth token: ' TOKEN_OCIR; echo
-printf '%s' "$TOKEN_OCIR" | helm registry login "$REG" -u "$NS/Training/train-user$NN" --password-stdin; unset TOKEN_OCIR
-helm show chart oci://$REG/$NS/student$NN/charts/shop --version 0.1.0 | grep -E '^(version|appVersion)'
-helm --kube-context oke install shop oci://$REG/$NS/student$NN/charts/shop --version 0.1.0 \
+printf '%s' "$TOKEN_OCIR" | helm registry login "$REG" -u "$NS/training/$BATCH-$NN" --password-stdin; unset TOKEN_OCIR
+helm show chart oci://$REG/$NS/$BATCH/student$NN/charts/shop --version 0.1.0 | grep -E '^(version|appVersion)'
+helm --kube-context oke install shop oci://$REG/$NS/$BATCH/student$NN/charts/shop --version 0.1.0 \
   -n student$NN --no-hooks \
-  --set web.image.repository=$REG/$NS/student$NN/web --set 'imagePullSecrets[0].name=ocir-pull' \
+  --set web.image.repository=$REG/$NS/$BATCH/student$NN/web --set 'imagePullSecrets[0].name=ocir-pull' \
   --set redis.enabled=false --set web.title="Shop on OKE (capstone)"
 kubectl --context oke rollout status deploy/shop-web
 kubectl --context oke logs -l app.kubernetes.io/component=web --tail=3

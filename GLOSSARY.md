@@ -64,11 +64,11 @@ Versions as on your lab VM (`~/lab/VERSIONS.txt`): Kubernetes 1.36, kind 0.33, P
 | ConfigMap | Non-secret configuration, consumed as environment variables or as files. | Exercise 7.2 "Change the ConfigMap and watch" | A Secret; and env vars, which only change when the Pod restarts |
 | Immutable ConfigMap | `immutable: true`: the data can't be changed, only replaced; the kubelet stops watching it. | `kubectl create configmap frozen` | A read-only mount, which still updates |
 | OCI API signing key | An RSA key pair whose public half you upload to your OCI user; the OCI CLI signs requests with the private half. | `oci setup keys` | An auth token (for the registry) |
-| Compartment | An OCI folder for resources and policies; your seat has one (`train-userNN`). | `--compartment-id` | A Kubernetes namespace |
-| OKE | Oracle Container Engine for Kubernetes: the managed Kubernetes on OCI. The class shares one cluster, `k8s-pe-oke`. | `oci ce cluster create-kubeconfig` | kind, which runs on your VM |
+| Compartment | An OCI folder for resources and policies; your seat has one (`lane01-seat07`: lane, then seat number). | `--compartment-id` | A Kubernetes namespace |
+| OKE | Oracle Container Engine for Kubernetes: the managed Kubernetes on OCI. The class shares one cluster, named after the batch (`k8s-pe-27jan-oke`). | `oci ce cluster create-kubeconfig` | kind, which runs on your VM |
 | `oke` context | Your context for the shared OKE cluster; default namespace `studentNN`. | `--context oke` | `kind-lab` |
 | Seat number (`$NN`) | Your two-digit seat (`01`…), set once in M1; names your namespace `student$NN` and your OCI user. | `echo $NN` | The VM's IP address |
-| OCIR | OCI Container Registry, at `hyd.ocir.io` in Hyderabad. | `$REG/$NS/student$NN/web:1.0` | Docker Hub |
+| OCIR | OCI Container Registry, at `hyd.ocir.io` in Hyderabad. | `$REG/$NS/$BATCH/student$NN/web:1.0` | Docker Hub |
 | Tenancy namespace | The short random string that identifies your tenancy in OCIR paths (also called the Object Storage namespace). | `oci os ns get` | A Kubernetes namespace |
 | Auth token | A password-like token for your OCI user, used for `podman login` to OCIR. Shown once. | `podman login "$REG"` | The API signing key (for the CLI) |
 | imagePullSecret | A `kubernetes.io/dockerconfigjson` Secret the kubelet uses to pull from a private registry. | `ocir-pull` | A Secret mounted into the app |
@@ -102,7 +102,7 @@ Versions as on your lab VM (`~/lab/VERSIONS.txt`): Kubernetes 1.36, kind 0.33, P
 |---|---|---|---|
 | Distribution | Upstream Kubernetes plus a vendor's choices: installer, OS, network plugin, storage, add-ons, support and upgrades. | Exercise 1 "One API, two clusters" | A fork: the API is the same |
 | Managed control plane | On OKE, Oracle runs the API server and etcd; you don't see them as Pods. | Exercise 1.4 "Can you see the control plane?" | kind, where the control plane is a container you can inspect |
-| Node pool | A group of OKE worker nodes with one shape, image and Kubernetes version; scaled and upgraded together. | Exercise 1.2 "Where does a node come from?" | An instance pool (the course's lab VMs) |
+| Node pool | A group of OKE worker nodes with one shape, image and Kubernetes version; scaled and upgraded together. | Exercise 1.2 "Where does a node come from?" | An OCI instance pool (identical VMs from one template) |
 | Enhanced cluster | The OKE cluster type with add-ons, workload identity (M13) and more; the course cluster is one. | `ENHANCED_CLUSTER` | Basic cluster, which lacks those features |
 | Flannel / VCN-native pod networking | Two OKE network options: flannel gives Pods an overlay network; VCN-native gives each Pod an IP from the VCN. The course cluster uses flannel. | `FLANNEL_OVERLAY` | kindnet, kind's own plugin |
 | Cluster add-on | A component OKE installs and updates for you (CoreDNS, kube-proxy, CertManager, Metrics Server, Istio …). | `oci ce cluster list-addons` | Something you install with Helm yourself |

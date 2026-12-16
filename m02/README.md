@@ -361,13 +361,13 @@ kubectl expose deployment web --name=web-lb --type=LoadBalancer --port=80 --targ
 kubectl get svc web-lb
 ```
 
-**Expected:** `EXTERNAL-IP <pending>` forever. kind has no cloud controller to create a load balancer. On OKE, the same YAML creates an OCI Load Balancer (Day 3, M9).
+**Expected:** `EXTERNAL-IP` shows `<pending>` for a few seconds, then an address such as `10.89.0.6`. A small controller on your VM, cloud-provider-kind, plays the part a cloud plays: it sees the LoadBalancer Service and starts a load balancer container for it. That address lives on your VM's Podman network, so only your VM can reach it. On OKE, the same YAML creates a real OCI Load Balancer with a public IP (Day 3, M9).
 
 | Type | Reachable from | In this lab |
 |---|---|---|
 | ClusterIP | inside the cluster | `web`, `redis` |
 | NodePort | every node's IP, port 30000–32767 | `web-nodeport` on 30080, mapped to your VM |
-| LoadBalancer | outside, via a cloud LB | `web-lb` stays pending on kind |
+| LoadBalancer | outside, via a cloud LB | `web-lb` gets an address from cloud-provider-kind on kind |
 
 ```bash
 kubectl delete svc web-lb
@@ -528,7 +528,7 @@ if grep -q ENCRYPTED ~/.oci/oci_api_key.pem; then echo "FAIL: key has a passphra
 
 **Run `oci setup keys` only once.** Running it again replaces the key pair, so the key you uploaded in 8.2 stops working (new fingerprint, `401 NotAuthenticated`). To make a new key on purpose, use the re-key recipe in Troubleshooting.
 
-**8.2 Upload it in the Console.** Sign in to the OCI Console as `train-user$NN` and select the **India South (Hyderabad)** region. Open the profile menu (top right), then **User settings**, then **Tokens and keys**. Under **API keys**, choose **Add API key**, then **Paste a public key**, paste the PEM from 8.1, and choose **Add**.
+**8.2 Upload it in the Console.** Sign in to the OCI Console as `$BATCH-$NN` (identity domain **training**, password on your slip) and select the **India South (Hyderabad)** region. Open the profile menu (top right), then **User settings**, then **Tokens and keys**. Under **API keys**, choose **Add API key**, then **Paste a public key**, paste the PEM from 8.1, and choose **Add**.
 
 The Console shows a **Configuration file preview**. Copy it into `~/.oci/config`, then fix two lines:
 
@@ -563,7 +563,7 @@ If copying doesn't work, look up the cluster with the CLI instead:
 ```bash
 TEN=$(awk -F= '/^tenancy=/{print $2}' ~/.oci/config)
 COMP=$(oci iam compartment list --compartment-id "$TEN" --compartment-id-in-subtree true --all --name k8s-pe --query 'data[0].id' --raw-output)
-CID=$(oci ce cluster list --compartment-id "$COMP" --name k8s-pe-oke --lifecycle-state ACTIVE --query 'data[0].id' --raw-output)
+CID=$(oci ce cluster list --compartment-id "$COMP" --name "$BATCH-oke" --lifecycle-state ACTIVE --query 'data[0].id' --raw-output)
 oci ce cluster create-kubeconfig --cluster-id "$CID" --file "$HOME/.kube/config" --region ap-hyderabad-1 --token-version 2.0.0 --kube-endpoint PUBLIC_ENDPOINT
 ```
 
@@ -614,16 +614,16 @@ echo "$NS  $COMP"
 **9.2 Create your repository.** OCIR only creates repositories automatically in the root compartment, so you create yours in **k8s-pe**:
 
 ```bash
-oci artifacts container repository create --compartment-id "$COMP" --display-name "student$NN/web"
+oci artifacts container repository create --compartment-id "$COMP" --display-name "$BATCH/student$NN/web"
 ```
 
-(Console alternative: **Developer Services**, then **Container Registry**, compartment **k8s-pe**, **Create repository**, name `student$NN/web`, Private.)
+(Console alternative: **Developer Services**, then **Container Registry**, compartment **k8s-pe**, **Create repository**, name `$BATCH/student$NN/web`, Private.)
 
 **9.3 Generate an auth token and log in.** In the Console: profile menu, then **User settings**, then **Tokens and keys**. Under **Auth tokens**, choose **Generate token**, enter a description, and copy the token. It is shown only once.
 
 ```bash
 read -rsp 'Auth token: ' TOKEN; echo
-printf '%s' "$TOKEN" | podman login "$REG" -u "$NS/Training/train-user$NN" --password-stdin
+printf '%s' "$TOKEN" | podman login "$REG" -u "$NS/training/$BATCH-$NN" --password-stdin
 unset TOKEN
 ```
 
@@ -632,12 +632,12 @@ unset TOKEN
 **9.4 Tag and push.**
 
 ```bash
-podman tag localhost/web:1.0 "$REG/$NS/student$NN/web:1.0"
-podman push "$REG/$NS/student$NN/web:1.0"
-oci artifacts container image list --compartment-id "$COMP" --repository-name "student$NN/web" --query 'data.items[]."display-name"'
+podman tag localhost/web:1.0 "$REG/$NS/$BATCH/student$NN/web:1.0"
+podman push "$REG/$NS/$BATCH/student$NN/web:1.0"
+oci artifacts container image list --compartment-id "$COMP" --repository-name "$BATCH/student$NN/web" --query 'data.items[]."display-name"'
 ```
 
-**Expected:** the push uploads only the layers OCIR doesn't have yet, and the list shows `student$NN/web:1.0`.
+**Expected:** the push uploads only the layers OCIR doesn't have yet, and the list shows `$BATCH/student$NN/web:1.0`.
 
 **9.5 Give the cluster a pull secret.** The repository is private, so OKE's nodes need credentials too. Reuse Podman's login instead of typing the token again. The Secret copies the whole `auth.json`, so it holds every registry you're logged in to; check first that it's only OCIR:
 
@@ -667,7 +667,7 @@ kill %1
 
 ```bash
 # Break 1: a tag that doesn't exist
-kubectl --context oke set image deployment/web web=$REG/$NS/student$NN/web:9.9
+kubectl --context oke set image deployment/web web=$REG/$NS/$BATCH/student$NN/web:9.9
 kubectl --context oke rollout status deployment/web --timeout=40s     # gives up: the new Pod never starts
 kubectl --context oke get events --field-selector reason=Failed --sort-by=.lastTimestamp | tail -3
 kubectl --context oke rollout undo deployment/web
@@ -680,7 +680,7 @@ kubectl --context oke rollout undo deployment/web
 ```
 
 **Expected:** both end in `ImagePullBackOff`, but the events differ:
-- Break 1: `manifest unknown: Manifest at path '<namespace>/student$NN/web/9.9' unknown`. The tag doesn't exist.
+- Break 1: `manifest unknown: Manifest at path '<namespace>/$BATCH/student$NN/web/9.9' unknown`. The tag doesn't exist.
 - Break 2: `denied: Anonymous users are only allowed read access on public repos`. There are no credentials. This happens even on a node that already has the image cached.
 
 The old Pods keep serving in both cases. `rollout undo` may print a warning about `last-applied-configuration`; it's harmless. `rollout status --timeout` stops by itself, so you don't need Ctrl+C as with `get pods -w`.
@@ -715,7 +715,7 @@ Keep `localhost/web:1.0` in kind, the OCIR repository and the `ocir-pull` Secret
 | `oci` says `NotAuthenticated` (401) | wrong fingerprint, key_file path, or user OCID in `~/.oci/config` | compare with the Console's configuration preview; `oci setup repair-file-permissions --file ~/.oci/config` |
 | `kubectl` on OKE: `Unauthorized` | as above (the token comes from your API key), or the OCI CLI can't reach Hyderabad | `oci ce cluster generate-token --cluster-id <ocid> --region ap-hyderabad-1` and read the error |
 | `kubectl` on OKE: `forbidden` | wrong namespace | `kubectl config get-contexts` shows `student$NN` on `oke` |
-| `podman login` returns `unauthorized` | username format or an old token | `<namespace>/Training/train-user$NN`; generate a new token (a user can hold at most two) |
-| `podman push` returns `denied` or `NAME_UNKNOWN` | repository missing, or in the wrong compartment | redo 9.2; the repo name must match `student$NN/web` exactly |
+| `podman login` returns `unauthorized` | username format or an old token | `<namespace>/training/$BATCH-$NN`; generate a new token (a user can hold at most two) |
+| `podman push` returns `denied` or `NAME_UNKNOWN` | repository missing, or in the wrong compartment | redo 9.2; the repo name must match `$BATCH/student$NN/web` exactly |
 | OKE Pod `ImagePullBackOff` | tag typo, no `ocir-pull`, or the Secret was created with an expired login | `kubectl describe pod`; recreate `ocir-pull` after a fresh `podman login` |
 | `lab: command not found`, or `lab-update` says `No lab repository configured` | Your VM was set up before 4 Dec 2026 (older lab tools) | Use the old names: `lab-update`, `lab-kind`. No `~/lab/course`? `git clone https://github.com/workshop-training-labs/k8s-pe-student ~/lab/course` |

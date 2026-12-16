@@ -12,7 +12,7 @@ Outline topic 5.2. In M7 you *installed* other people's charts. Now you write on
 
 Key terms: [GLOSSARY.md#m18](../GLOSSARY.md#m18)
 
-**You need:** the baseline (kind cluster `lab` with `localhost/web:1.0`; on OKE your namespace `student$NN`, the OCIR repo `student$NN/web` with `web:1.0` and the Secret `ocir-pull` from M2). Behind? `lab start m18`.
+**You need:** the baseline (kind cluster `lab` with `localhost/web:1.0`; on OKE your namespace `student$NN`, the OCIR repo `$BATCH/student$NN/web` with `web:1.0` and the Secret `ocir-pull` from M2). Behind? `lab start m18`.
 
 ## Before you start
 
@@ -440,13 +440,13 @@ NS=$(oci os ns get --query data --raw-output)
 REG=ocir.ap-hyderabad-1.oci.oraclecloud.com
 CLUSTER=$(kubectl config view --minify --context oke -o jsonpath='{.users[0].user.exec.args}' | grep -o 'ocid1.cluster[^"]*')
 COMP=$(oci ce cluster get --cluster-id "$CLUSTER" --query 'data."compartment-id"' --raw-output)
-oci artifacts container repository create --compartment-id "$COMP" --display-name "student$NN/charts/shop"
+oci artifacts container repository create --compartment-id "$COMP" --display-name "$BATCH/student$NN/charts/shop"
 read -rsp 'Auth token: ' TOKEN; echo
-printf '%s' "$TOKEN" | helm registry login "$REG" -u "$NS/Training/train-user$NN" --password-stdin
+printf '%s' "$TOKEN" | helm registry login "$REG" -u "$NS/training/$BATCH-$NN" --password-stdin
 unset TOKEN
 ```
 
-**Expected:** the repository JSON (`"display-name": "student$NN/charts/shop"`, `"is-public": false`), then `Login Succeeded`.
+**Expected:** the repository JSON (`"display-name": "$BATCH/student$NN/charts/shop"`, `"is-public": false`), then `Login Succeeded`.
 
 You can't view the M2 auth token again in the Console. If you didn't keep it, generate a new one (a user can hold two), then **wait 2-5 minutes** before logging in: a brand-new token is refused with `401 ... Unauthorized` at first, the same lag as a new API key. A refused login writes nothing.
 
@@ -462,8 +462,8 @@ grep -o '"ocir[^"]*"' ~/.config/helm/registry/config.json
 **6.3 Push and inspect.**
 
 ```bash
-helm push shop-0.1.0.tgz oci://$REG/$NS/student$NN/charts
-helm show chart oci://$REG/$NS/student$NN/charts/shop --version 0.1.0
+helm push shop-0.1.0.tgz oci://$REG/$NS/$BATCH/student$NN/charts
+helm show chart oci://$REG/$NS/$BATCH/student$NN/charts/shop --version 0.1.0
 ```
 
 **Expected** (about a second for the push):
@@ -486,13 +486,13 @@ An OCI registry stores charts the same way it stores images: the repository is `
 **6.4 Install from OCIR on OKE.**
 
 ```bash
-helm --kube-context oke install shop oci://$REG/$NS/student$NN/charts/shop --version 0.1.0 \
+helm --kube-context oke install shop oci://$REG/$NS/$BATCH/student$NN/charts/shop --version 0.1.0 \
   -n student$NN --no-hooks \
-  --set web.image.repository=$REG/$NS/student$NN/web \
+  --set web.image.repository=$REG/$NS/$BATCH/student$NN/web \
   --set 'imagePullSecrets[0].name=ocir-pull' \
   --set redis.enabled=false --set web.title="Shop on OKE"
 kubectl --context oke rollout status deploy/shop-web
-kubectl --context oke run curl --rm -i --restart=Never --image=$REG/$NS/student$NN/web:1.0 --overrides='{"spec":{"imagePullSecrets":[{"name":"ocir-pull"}]}}' -- \
+kubectl --context oke run curl --rm -i --restart=Never --image=$REG/$NS/$BATCH/student$NN/web:1.0 --overrides='{"spec":{"imagePullSecrets":[{"name":"ocir-pull"}]}}' -- \
   python -c "import urllib.request,json;print(json.load(urllib.request.urlopen('http://shop-web/api/info'))['title'])"
 ```
 
@@ -567,7 +567,7 @@ helm registry logout "$REG"
 
 > **On OKE:** in context `oke`: `helm uninstall shop shop-dev shop-prod` (all three releases are in your namespace). Skip `kubectl delete namespace` there.
 
-Keep `~/lab/work/m18/shop/` and the OCIR repository `student$NN/charts/shop`: M19 delivers this chart with Argo CD, and M20 installs it from OCIR again.
+Keep `~/lab/work/m18/shop/` and the OCIR repository `$BATCH/student$NN/charts/shop`: M19 delivers this chart with Argo CD, and M20 installs it from OCIR again.
 
 ## Troubleshooting
 
@@ -577,7 +577,7 @@ Keep `~/lab/work/m18/shop/` and the OCIR repository `student$NN/charts/shop`: M1
 | `values don't meet the specifications of the schema` | a typo or a wrong type in values | read the path it names, e.g. `/web` |
 | `mapping values are not allowed` / `did not find expected key` | wrong `nindent` | `helm template … --debug` and count the spaces |
 | Redis password changes on every upgrade | `lookup` doesn't work in `helm template` or client dry runs | expected there; real installs keep it |
-| `helm registry login`: `authenticating to "<registry>": ... response status code 401: authentication error: Unauthorized` | wrong or not-yet-active auth token, username without `/Training/`, or `NN` empty | `echo "$NS/Training/train-user$NN"`; wait 2-5 minutes after generating a token; generate a new one if you lost it |
+| `helm registry login`: `authenticating to "<registry>": ... response status code 401: authentication error: Unauthorized` | wrong or not-yet-active auth token, username without `/training/`, or `BATCH` or `NN` empty | `echo "$NS/training/$BATCH-$NN"`; wait 2-5 minutes after generating a token; generate a new one if you lost it |
 | OKE Pods `0/1 Running`, events `Readiness probe failed: ... 503` | your chart's readiness probe is `/readyz` while `redis.enabled=false` | copy `templates/web-deployment.yaml` from `~/lab/course/m18/solution/` again (6.4 explains the `if`), package, push, reinstall |
-| `helm push`: `unauthorized` or `denied` | not logged in, wrong username, or repository missing | 6.2; username `<ns>/Training/train-user$NN`; repo `student$NN/charts/shop` in k8s-pe |
+| `helm push`: `unauthorized` or `denied` | not logged in, wrong username, or repository missing | 6.2; username `<ns>/training/$BATCH-$NN`; repo `$BATCH/student$NN/charts/shop` in k8s-pe |
 | OKE Pod `ImagePullBackOff` | missing `imagePullSecrets` or wrong repository | `--set 'imagePullSecrets[0].name=ocir-pull'`; check the image path |
