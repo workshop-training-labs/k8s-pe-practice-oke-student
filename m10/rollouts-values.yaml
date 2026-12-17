@@ -1,0 +1,14 @@
+# M10 Ex 4 - Argo Rollouts, plus the plugin that lets it change the weights of an HTTPRoute.
+controller:
+  replicas: 1
+  trafficRouterPlugins:
+  - name: argoproj-labs/gatewayAPI
+    location: file:///plugins/rollouts-plugin-trafficrouter-gatewayapi
+  initContainers:                              # copies the plugin into the controller's Pod at start
+  - name: copy-gateway-plugin
+    image: ghcr.io/argoproj-labs/rollouts-plugin-trafficrouter-gatewayapi:v0.18.0
+    imagePullPolicy: IfNotPresent
+    command: [cp, /bin/rollouts-plugin-trafficrouter-gatewayapi, /plugins/]
+    volumeMounts: [{name: plugins, mountPath: /plugins}]
+  volumes: [{name: plugins, emptyDir: {}}]
+  volumeMounts: [{name: plugins, mountPath: /plugins}]

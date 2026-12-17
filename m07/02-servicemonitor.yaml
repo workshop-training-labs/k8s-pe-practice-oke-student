@@ -1,0 +1,15 @@
+# M7 Ex 2 - "scrape every Service with the label app=web, on its port named http, path /metrics".
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: web
+  labels:
+    release: monitoring        # selector 1: Prometheus only reads ServiceMonitors with this label
+    course: k8s-pe
+spec:
+  selector:
+    matchLabels: {app: web}    # selector 2: which Services
+  endpoints:
+  - port: http                 # the NAME of the Service port, not the number
+    path: /metrics
+    interval: 15s

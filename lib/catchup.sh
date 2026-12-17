@@ -25,19 +25,20 @@ cu_metrics_server() {     # M1 Exercise 6
 }
 
 cu_web_image() {          # M2 Exercises 1.2 and 1.5: localhost/web:<tag> built and loaded into kind
-  local tag="${1:-1.0}"
+  local tag="${1:-1.0}" err="${2:-0}"      # $2: ERROR_RATE built into the image (web:1.2 in M10)
   # an image built before 4 Dec 2026 lacks the M3 teaching hooks (/chaos/*) or the
   # Redis fail-fast fix (NoBackoff: without it every request waits ~3.4 s when Redis is missing)
-  # or /app/VERSION (before it, a cached build of 1.1 was identical to 1.0), or ?delay= (M11)
+  # or /app/VERSION (before it, a cached build of 1.1 was identical to 1.0), or ?delay= (M11),
+  # or the metrics and traces of M7
   if podman image exists "localhost/web:$tag" && \
      ! podman run --rm --entrypoint sh "localhost/web:$tag" -c \
-         "grep -q NoBackoff /app/app/main.py && grep -q 'delay: float' /app/app/main.py && [ \"\$(cat /app/VERSION)\" = '$tag' ]" 2>/dev/null; then
+         "grep -q NoBackoff /app/app/main.py && grep -q 'delay: float' /app/app/main.py && grep -q OTEL_EXPORTER /app/app/main.py && [ \"\$ERROR_RATE\" = '$err' ] && [ \"\$(cat /app/VERSION)\" = '$tag' ]" 2>/dev/null; then
     say "localhost/web:$tag is from an older course version - rebuilding it"
     podman rmi -f "localhost/web:$tag" >/dev/null
   fi
   if ! podman image exists "localhost/web:$tag"; then
     say "building localhost/web:$tag"
-    podman build -q -t "localhost/web:$tag" --build-arg VERSION="$tag" "$COURSE/app/web" >/tmp/web-build.log 2>&1 \
+    podman build -q -t "localhost/web:$tag" --build-arg VERSION="$tag" --build-arg ERROR_RATE="$err" "$COURSE/app/web" >/tmp/web-build.log 2>&1 \
       || { tail -20 /tmp/web-build.log; return 1; }
   fi
   local id; id=$(podman image inspect --format '{{.Id}}' "localhost/web:$tag" | cut -c1-13)

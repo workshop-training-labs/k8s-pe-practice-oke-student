@@ -1,0 +1,38 @@
+# M7 Ex 5 - one OpenTelemetry Collector: receive OTLP, add Pod details, send traces to Jaeger and metrics to Prometheus.
+mode: deployment
+image:
+  repository: docker.io/otel/opentelemetry-collector-k8s    # the build with the Kubernetes parts
+resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {memory: 256Mi}}
+presets:
+  kubernetesAttributes: {enabled: true}        # the k8s_attributes processor AND the ClusterRole it needs to read Pods
+ports:                                         # only what this module uses
+  jaeger-compact: {enabled: false}
+  jaeger-thrift: {enabled: false}
+  jaeger-grpc: {enabled: false}
+  zipkin: {enabled: false}
+config:
+  receivers:
+    jaeger: null                               # null removes a default of the chart
+    zipkin: null
+    prometheus: null
+  processors:
+    batch: null                                # replaced by the exporters' own batching below
+  exporters:
+    debug: null
+    otlp_http/jaeger:
+      endpoint: http://jaeger.monitoring.svc:4318
+      sending_queue: {batch: {flush_timeout: 1s}}        # collect for 1 s, then send in one go
+    otlp_http/prometheus:
+      endpoint: http://monitoring-kube-prometheus-prometheus.monitoring.svc:9090/api/v1/otlp
+      sending_queue: {batch: {flush_timeout: 1s}}
+  service:
+    pipelines:
+      traces:
+        receivers: [otlp]
+        processors: [memory_limiter]
+        exporters: [otlp_http/jaeger]
+      metrics:
+        receivers: [otlp]
+        processors: [memory_limiter]
+        exporters: [otlp_http/prometheus]
+      logs: null

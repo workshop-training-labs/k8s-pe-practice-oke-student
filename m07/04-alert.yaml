@@ -1,0 +1,17 @@
+# M7 Ex 4 - tell someone when more than 5% of the requests fail for a minute.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: web-alerts
+  labels: {release: monitoring, course: k8s-pe}
+spec:
+  groups:
+  - name: web.alerts
+    rules:
+    - alert: WebErrorRateHigh
+      expr: job:http_errors:ratio1m > 0.05
+      for: 1m                                  # must stay true this long before anyone is woken up
+      labels: {severity: page, team: storefront}
+      annotations:
+        summary: "{{ $value | humanizePercentage }} of the shop's requests fail"
+        what_to_do: "Compare versions and Pods: sum by (pod, status) (rate(http_requests_total[1m]))"

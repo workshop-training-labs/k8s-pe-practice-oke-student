@@ -1,0 +1,84 @@
+# M10 Ex 4 - a Rollout is a Deployment with a better "strategy": the Pod template is the same.
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
+metadata:
+  name: web
+  labels: {app: web, course: k8s-pe}
+spec:
+  replicas: 4
+  revisionHistoryLimit: 3
+  selector: {matchLabels: {app: web, managed: rollout}}
+  strategy:
+    canary:
+      stableService: web-stable                # Argo Rollouts points these two Services at the right Pods
+      canaryService: web-canary
+      trafficRouting:
+        plugins:
+          argoproj-labs/gatewayAPI: {httpRoute: web, namespace: default}
+      steps:
+      - setWeight: 20
+      - pause: {duration: 40s}                 # let traffic and metrics arrive
+      - analysis: {templates: [{templateName: error-ratio}], args: [{name: service, value: web-canary}]}
+      - setWeight: 60
+      - pause: {duration: 40s}
+      - analysis: {templates: [{templateName: error-ratio}], args: [{name: service, value: web-canary}]}
+  template:
+    metadata: {labels: {app: web, managed: rollout}}
+    spec:
+      containers:
+      - name: web
+        image: localhost/web:1.0
+        imagePullPolicy: IfNotPresent
+        ports: [{name: http, containerPort: 8080}]
+        env:
+        - {name: APP_TITLE, value: "shop"}
+        - {name: METRICS, value: "on"}
+        - {name: REDIS_PORT, value: "6379"}
+        - name: POD_NAME
+          valueFrom: {fieldRef: {fieldPath: metadata.name}}
+        resources: {requests: {cpu: 50m, memory: 96Mi}, limits: {memory: 256Mi}}
+        readinessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 2}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: web-stable, labels: {course: k8s-pe, app: web}}
+spec:
+  selector: {app: web, managed: rollout}
+  ports: [{name: http, port: 80, targetPort: http}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: web-canary, labels: {course: k8s-pe, app: web}}
+spec:
+  selector: {app: web, managed: rollout}
+  ports: [{name: http, port: 80, targetPort: http}]
+---
+# the labels service="web-stable" and service="web-canary" on every metric come from here
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: web
+  labels: {release: monitoring, course: k8s-pe}
+spec:
+  selector: {matchLabels: {app: web}}
+  endpoints: [{port: http, path: /metrics, interval: 5s}]
+---
+# customers: about 20 requests a second through the Gateway
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: traffic
+  labels: {app: traffic, course: k8s-pe}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: traffic}}
+  template:
+    metadata: {labels: {app: traffic}}
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+      - name: curl
+        image: docker.io/curlimages/curl:latest
+        imagePullPolicy: IfNotPresent
+        command: [sh, -c, "while true; do curl -s -o /dev/null -H 'Host: shop.lab' http://shop-gateway.envoy-gateway-system.svc/api/info; sleep 0.1; done"]
+        resources: {requests: {cpu: 20m, memory: 16Mi}, limits: {memory: 64Mi}}

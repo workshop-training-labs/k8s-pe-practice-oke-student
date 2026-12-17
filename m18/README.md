@@ -469,9 +469,9 @@ helm show chart oci://$REG/$NS/$BATCH/student$NN/charts/shop --version 0.1.0
 **Expected** (about a second for the push):
 
 ```
-Pushed: ocir.ap-hyderabad-1.oci.oraclecloud.com/<ns>/student07/charts/shop:0.1.0
+Pushed: ocir.ap-hyderabad-1.oci.oraclecloud.com/<ns>/<batch>/student07/charts/shop:0.1.0
 Digest: sha256:…
-Pulled: ocir.ap-hyderabad-1.oci.oraclecloud.com/<ns>/student07/charts/shop:0.1.0
+Pulled: ocir.ap-hyderabad-1.oci.oraclecloud.com/<ns>/<batch>/student07/charts/shop:0.1.0
 Digest: sha256:…
 apiVersion: v2
 appVersion: "1.0"
@@ -499,7 +499,7 @@ kubectl --context oke run curl --rm -i --restart=Never --image=$REG/$NS/$BATCH/s
 **Expected** (the rollout takes about 10 seconds):
 
 ```
-Pulled: ocir.ap-hyderabad-1.oci.oraclecloud.com/<ns>/student07/charts/shop:0.1.0
+Pulled: ocir.ap-hyderabad-1.oci.oraclecloud.com/<ns>/<batch>/student07/charts/shop:0.1.0
 NAME: shop
 NAMESPACE: student07
 STATUS: deployed

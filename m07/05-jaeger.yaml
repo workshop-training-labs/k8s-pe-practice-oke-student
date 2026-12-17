@@ -1,0 +1,35 @@
+# M7 Ex 5 - Jaeger v2, all in one Pod, traces kept in memory (gone when the Pod restarts).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: jaeger
+  namespace: monitoring
+  labels: {app: jaeger, course: k8s-pe}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: jaeger}}
+  template:
+    metadata: {labels: {app: jaeger}}
+    spec:
+      containers:
+      - name: jaeger
+        image: docker.io/jaegertracing/jaeger:2.23.0
+        imagePullPolicy: IfNotPresent
+        ports:
+        - {name: ui, containerPort: 16686}
+        - {name: otlp-grpc, containerPort: 4317}
+        - {name: otlp-http, containerPort: 4318}
+        resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {memory: 512Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: jaeger
+  namespace: monitoring
+  labels: {app: jaeger, course: k8s-pe}
+spec:
+  selector: {app: jaeger}
+  ports:
+  - {name: ui, port: 16686, targetPort: ui}
+  - {name: otlp-grpc, port: 4317, targetPort: otlp-grpc}
+  - {name: otlp-http, port: 4318, targetPort: otlp-http}

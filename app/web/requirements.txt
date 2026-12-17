@@ -2,7 +2,7 @@
 fastapi==0.165.0
 uvicorn==0.55.0
 redis==8.2.0
-# M06 observability (imported only when METRICS=on or OTEL_EXPORTER_OTLP_ENDPOINT is set)
+# M07 observability (imported only when METRICS=on or OTEL_EXPORTER_OTLP_ENDPOINT is set)
 prometheus-client==0.27.0
 opentelemetry-sdk==1.46.1
 opentelemetry-exporter-otlp-proto-http==1.46.1

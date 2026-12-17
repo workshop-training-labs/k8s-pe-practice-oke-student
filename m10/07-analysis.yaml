@@ -1,0 +1,22 @@
+# M10 Ex 4 - the question Argo Rollouts asks Prometheus at each step: how many of the new version's requests fail?
+apiVersion: argoproj.io/v1alpha1
+kind: AnalysisTemplate
+metadata:
+  name: error-ratio
+  labels: {course: k8s-pe}
+spec:
+  args: [{name: service}]
+  metrics:
+  - name: error-ratio
+    interval: 10s
+    count: 3                                   # ask three times...
+    failureLimit: 0                            # ...and one bad answer is enough to stop the release
+    successCondition: len(result) > 0 && result[0] < 0.05
+    failureCondition: len(result) > 0 && result[0] >= 0.05
+    provider:
+      prometheus:
+        address: http://monitoring-kube-prometheus-prometheus.monitoring.svc:9090
+        query: |
+          (sum(rate(http_requests_total{service="{{args.service}}",status=~"5.."}[30s])) or vector(0))
+          /
+          sum(rate(http_requests_total{service="{{args.service}}"}[30s]))

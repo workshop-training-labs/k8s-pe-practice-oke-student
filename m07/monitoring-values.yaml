@@ -1,0 +1,27 @@
+# M7 Ex 1 - a small kube-prometheus-stack for a lab VM: Operator, Prometheus, Alertmanager, Grafana, kube-state-metrics.
+prometheus:
+  service: {type: NodePort, nodePort: 30090}    # http://localhost:30090 on your VM
+  prometheusSpec:
+    scrapeInterval: 15s
+    evaluationInterval: 15s
+    retention: 6h                               # a lab, not a data centre: the data lives in the Pod
+    enableOTLPReceiver: true                    # Exercise 5: accept metrics that are pushed over OTLP
+    otlp:
+      promoteResourceAttributes: [k8s.pod.name, k8s.namespace.name]   # become labels on every pushed metric
+    tsdb: {outOfOrderTimeWindow: 10m}           # pushed samples may arrive a little late
+    resources: {requests: {cpu: 100m, memory: 400Mi}, limits: {memory: 1Gi}}
+alertmanager:
+  alertmanagerSpec:
+    resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 128Mi}}
+grafana:
+  service: {type: NodePort, nodePort: 30091}     # http://localhost:30091
+  adminPassword: kestrel-lab                    # a lab password on purpose; a real one comes from a Secret (M14)
+  defaultDashboardsEnabled: true
+  resources: {requests: {cpu: 50m, memory: 128Mi}, limits: {memory: 512Mi}}
+nodeExporter: {enabled: false}                  # kind "nodes" are containers on your VM: its numbers would be the VM's
+defaultRules: {create: false}                   # no ready-made alerts: the only alert in this module is yours
+# On kind these four listen on 127.0.0.1 inside the node, so Prometheus can't reach them:
+kubeControllerManager: {enabled: false}
+kubeScheduler: {enabled: false}
+kubeEtcd: {enabled: false}
+kubeProxy: {enabled: false}

@@ -25,8 +25,10 @@ Everything you need for the hands-on labs. It is already on your lab VM in `~/la
 | 2 | M4 · Pod lifecycle, rollouts, disruption budgets and labels | [m04/README.md](m04/README.md) | your track 3, kind 2 | [m04-slides.pdf](slides/m04-slides.pdf) |
 | 2 | M5 · Scheduling: affinity, topology spread, taints, DaemonSets and static Pods | [m05/README.md](m05/README.md) | your track 4, kind 4 | [m05-slides.pdf](slides/m05-slides.pdf) |
 | 2 | M6 · Helm basics, the metrics pipeline and the Horizontal Pod Autoscaler | [m06/README.md](m06/README.md) | your track 4, kind 1 | [m06-slides.pdf](slides/m06-slides.pdf) |
-| 2 | M8 · Event-driven autoscaling with KEDA | [m08/README.md](m08/README.md) | your track 4 | [m08-slides.pdf](slides/m08-slides.pdf) |
+| 2 | M7 · Observability: Prometheus metrics and OpenTelemetry traces | [m07/README.md](m07/README.md) | kind 6 | [m07-slides.pdf](slides/m07-slides.pdf) |
+| 3 | M8 · Event-driven autoscaling with KEDA | [m08/README.md](m08/README.md) | your track 4 | [m08-slides.pdf](slides/m08-slides.pdf) |
 | 3 | M9 · Services deep dive and north-south traffic with Gateway API | [m09/README.md](m09/README.md) | your track 5 | [m09-slides.pdf](slides/m09-slides.pdf) |
+| 3 | M10 · Deployment strategies and Argo Rollouts | [m10/README.md](m10/README.md) | kind 6 | [m10-slides.pdf](slides/m10-slides.pdf) |
 | 3 | M11 · Istio: architecture, traffic management, resilience and mTLS | [m11/README.md](m11/README.md) | your track 5, kind 1 | [m11-slides.pdf](slides/m11-slides.pdf) |
 | 3 | M12 · Storage: volumes, claims, StorageClasses and StatefulSets | [m12/README.md](m12/README.md) | your track 3, kind 2 | [m12-slides.pdf](slides/m12-slides.pdf) |
 | 4 | M13 · RBAC, ServiceAccounts and NetworkPolicy | [m13/README.md](m13/README.md) | your track 5, kind 2 | [m13-slides.pdf](slides/m13-slides.pdf) |
@@ -71,8 +73,10 @@ lab start m03  catch up to the start of a module, only if you're behind
 | `m04/` | M4 | The lab guide, the web tier with rollout settings, polite/deaf shutdown Pods, a crash loop, the PDB; `setup.sh` (catch-up) |
 | `m05/` | M5 | The lab guide, affinity and spread Deployments, a dedicated-node workload, a DaemonSet agent, a static Pod, priority classes |
 | `m06/` | M6 | The lab guide, the web tier sized for autoscaling, the HPA; `setup.sh` (catch-up) |
+| `m07/` | M7 | The lab guide, the shop with a traffic client, values for Prometheus and the Collector, the ServiceMonitor, rules and alert, Jaeger; `setup.sh` (catch-up) |
 | `m08/` | M8 | The lab guide, a Redis queue and worker, the queue and cron ScaledObjects |
 | `m09/` | M9 | The lab guide, web v1 and v2 with four Services, a NodePort, the Envoy Gateway setup and routes, the OKE NLB manifest; `setup.sh` (catch-up) |
+| `m10/` | M10 | The lab guide, blue and green, the switch, A/B, mirror and canary routes, the Rollout and its AnalysisTemplate; `setup.sh` (installs Prometheus and the Gateway) |
 | `m11/` | M11 | The lab guide, the mesh app (web v1 and v2, a client), subsets and routes, the timeout, mTLS and authorization policies; `setup.sh` (catch-up) |
 | `m12/` | M12 | The lab guide, a claim and a writer Pod, a PostgreSQL StatefulSet, the break-fix claim |
 | `m13/` | M13 | The lab guide, the deployer ServiceAccount and Role, a Pod that reads the API, the shop app and its NetworkPolicies |

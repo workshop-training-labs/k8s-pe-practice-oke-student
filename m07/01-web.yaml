@@ -1,0 +1,93 @@
+# M7 - the shop to observe: web (2 Pods), Redis, and a client that sends about 8 requests a second.
+# Metrics and traces are OFF here: you switch them on in Exercises 2 and 5.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: redis
+  labels: {app: redis, course: k8s-pe}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: redis}}
+  template:
+    metadata: {labels: {app: redis}}
+    spec:
+      containers:
+      - name: redis
+        image: docker.io/library/redis:7
+        imagePullPolicy: IfNotPresent
+        ports: [{name: redis, containerPort: 6379}]
+        resources: {requests: {cpu: 20m, memory: 32Mi}, limits: {memory: 128Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis
+  labels: {app: redis, course: k8s-pe}
+spec:
+  selector: {app: redis}
+  ports: [{name: redis, port: 6379, targetPort: redis}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+  labels: {app: web, course: k8s-pe}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: web}}
+  template:
+    metadata: {labels: {app: web}}
+    spec:
+      containers:
+      - name: web
+        image: localhost/web:1.0
+        imagePullPolicy: IfNotPresent
+        ports: [{name: http, containerPort: 8080}]
+        env:
+        - {name: APP_TITLE, value: "M7 observability"}
+        - {name: REDIS_PORT, value: "6379"}
+        - name: POD_NAME
+          valueFrom: {fieldRef: {fieldPath: metadata.name}}
+        resources:
+          requests: {cpu: 50m, memory: 96Mi}
+          limits: {cpu: 500m, memory: 256Mi}
+        readinessProbe:
+          httpGet: {path: /healthz, port: http}
+          periodSeconds: 2
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+  labels: {app: web, course: k8s-pe}      # a ServiceMonitor finds the Service by these labels...
+spec:
+  selector: {app: web}
+  ports: [{name: http, port: 80, targetPort: http}]   # ...and the port by this NAME
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: traffic
+  labels: {app: traffic, course: k8s-pe}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: traffic}}
+  template:
+    metadata: {labels: {app: traffic}}
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+      - name: curl
+        image: docker.io/curlimages/curl:latest
+        imagePullPolicy: IfNotPresent
+        command: [sh, -c]
+        args:
+        - |
+          while true; do
+            curl -s -o /dev/null http://web/
+            curl -s -o /dev/null http://web/api/info
+            curl -s -o /dev/null http://web/api/info
+            curl -s -o /dev/null "http://web/api/info?delay=0.2"    # one slow request in four
+            sleep 0.2
+          done
+        resources: {requests: {cpu: 20m, memory: 16Mi}, limits: {memory: 64Mi}}

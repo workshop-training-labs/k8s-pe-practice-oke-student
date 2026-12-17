@@ -1,0 +1,17 @@
+# M7 Ex 3 - two expressions Prometheus calculates every 15 s and stores under a name of their own.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: web-recording
+  labels: {release: monitoring, course: k8s-pe}
+spec:
+  groups:
+  - name: web.recording
+    rules:
+    - record: route:http_requests:rate1m
+      expr: sum by (route) (rate(http_requests_total{job="web"}[1m]))
+    - record: job:http_errors:ratio1m          # 0 = no errors, 1 = everything fails
+      expr: |
+        sum(rate(http_requests_total{job="web",status=~"5.."}[1m])) / sum(rate(http_requests_total{job="web"}[1m]))
+        or
+        0 * sum(rate(http_requests_total{job="web"}[1m]))

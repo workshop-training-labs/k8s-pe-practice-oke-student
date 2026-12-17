@@ -6,7 +6,7 @@ The terms of this course, module by module, in the order each module introduces 
 - Preparing for a module: read its section before the lab (links: `GLOSSARY.md#m01` … `GLOSSARY.md#m22`).
 - Commands, contexts, ports and quick fixes: [CHEATSHEET.md](CHEATSHEET.md).
 
-Versions as on your lab VM (`~/lab/VERSIONS.txt`): Kubernetes 1.36, kind 0.33, Podman 5.8, Helm 4.3, Istio 1.30, Argo CD 3.6, KEDA 2.21, Envoy Gateway 1.10, cert-manager 1.21.
+Versions as on your lab VM (`~/lab/VERSIONS.txt`): Kubernetes 1.36, kind 0.33, Podman 5.8, Helm 4.3, Istio 1.30, Argo CD 3.6, KEDA 2.21, Envoy Gateway 1.10, cert-manager 1.21, Prometheus 3.17, OpenTelemetry Collector 0.167, Argo Rollouts 1.11.
 
 ---
 
@@ -187,6 +187,32 @@ Also used here: DaemonSet and static Pod (M1), Pending (M3), cordon (M4).
 
 Also used here: Helm and Metrics Server (M1), resource request (M3).
 
+<a id="m07"></a>
+### M7 · Observability: Prometheus metrics and OpenTelemetry traces
+
+| Term | What it is | Where you meet it in the lab | Don't confuse with |
+|---|---|---|---|
+| Metric | A number with a name and labels, measured again and again over time. | `/metrics` | A log line or a trace |
+| Prometheus | Collects metrics by calling each target, stores them, answers PromQL queries and evaluates rules. | `http://localhost:30090` | Metrics Server (M6), which keeps only the latest CPU and memory |
+| Prometheus Operator | A controller that turns `Prometheus`, `ServiceMonitor` and `PrometheusRule` objects into Prometheus' configuration. | `kubectl get crd` | Prometheus itself |
+| Scrape | One call to a target's `/metrics`, here every 15 s. `up` is 1 when it worked. | **Status > Target health** | A push (OTLP) |
+| ServiceMonitor | Says which Services' Pods Prometheus should scrape, on which port and path. | `02-servicemonitor.yaml` | A Service: the scrape goes to each Pod directly |
+| Counter | A metric that only goes up; you look at its speed with `rate()`. | `http_requests_total` | A gauge, which goes up and down |
+| Histogram | Counts observations up to each limit (`le`), so that quantiles can be estimated. | `http_request_duration_seconds_bucket` | An average |
+| PromQL | Prometheus' query language. | `sum by (route) (rate(…[1m]))` | SQL |
+| p95 | 95 of 100 requests were faster than this. | `histogram_quantile(0.95, …)` | The average, which hides the slow ones |
+| Recording rule | An expression calculated regularly and stored under a new name. | `job:http_errors:ratio1m` | An alerting rule |
+| Alertmanager | Groups alerts, sends them to the right people and keeps quiet when told to. | `kubectl -n monitoring port-forward svc/monitoring-kube-prometheus-alertmanager` | Prometheus, which decides *that* something is wrong |
+| OpenTelemetry (OTel) | The open standard and libraries for producing metrics, traces and logs. | `OTEL_EXPORTER_OTLP_ENDPOINT` | A database or dashboard |
+| OTLP | OpenTelemetry's wire format: port 4317 for gRPC, 4318 for HTTP. | Break-fix | Prometheus' text format |
+| OpenTelemetry Collector | Receives telemetry, processes it and sends it on: receivers → processors → exporters. | `collector-values.yaml` | An agent that must run next to every Pod |
+| Trace and span | A trace is the story of one request; a span is one piece of work in it. | Jaeger | A log |
+| Jaeger | Stores traces and shows them. | `http://localhost:16686` | The Collector |
+
+Also used here: Helm release (M6), Service and EndpointSlice (M1, M9), CRD (M1).
+
+## Day 3
+
 <a id="m08"></a>
 ### M8 · Event-driven autoscaling with KEDA
 
@@ -206,8 +232,6 @@ Also used here: Helm and Metrics Server (M1), resource request (M3).
 | TriggerAuthentication | Holds credentials a scaler needs, by reference to a Secret. | `TriggerAuthentication` | A Secret mounted into the app |
 
 Also used here: HPA (M6), Deployment (M2).
-
-## Day 3
 
 <a id="m09"></a>
 ### M9 · Services deep dive and north-south traffic with Gateway API
@@ -229,6 +253,26 @@ Also used here: HPA (M6), Deployment (M2).
 | OCI Network Load Balancer | A layer-4 OCI load balancer that OKE creates for a `LoadBalancer` Service with the NLB annotation. | `load-balancer-type` in `oke/web-nlb.yaml` | The flexible (layer-7) OCI Load Balancer |
 
 Also used here: Service, EndpointSlice, kube-proxy, CoreDNS (M1), readiness (M3), zone label (M1).
+
+<a id="m10"></a>
+### M10 · Deployment strategies and Argo Rollouts
+
+| Term | What it is | Where you meet it in the lab | Don't confuse with |
+|---|---|---|---|
+| Deploy vs release | Deploying puts a version on the cluster; releasing sends customers to it. | The idea behind this module | — |
+| Blue/green | Two complete versions run; all traffic switches from one to the other at once. | `kubectl patch svc web` | Canary, which moves a share |
+| A/B test | Chosen people always get the new version, decided by a header or cookie. | `04-route-ab.yaml` | Canary, whose share is random |
+| Shadow traffic (mirroring) | The new version gets a copy of each request; its answers are thrown away. | `RequestMirror` | Canary, whose answers reach customers |
+| Canary release | A small random share gets the new version first, then more. | Exercise 4 | A/B test |
+| Expand and contract | Change a database in two steps, so that two versions can use it at the same time. | Exercise 1 | A single migration at release time |
+| Argo Rollouts | A controller that releases step by step and stops or goes on by itself. | `kubectl argo rollouts` | Argo CD (M19), which keeps the cluster equal to Git |
+| Rollout | Replaces a Deployment: the same Pod template with a richer `strategy`. | `08-rollout.yaml` | `kubectl rollout`, the command for Deployments |
+| AnalysisTemplate | A question to a metrics system, with conditions for success and failure. | `07-analysis.yaml` | An alert |
+| AnalysisRun | One time that question was asked, with the answers. | `kubectl get analysisrun` | AnalysisTemplate |
+| Inconclusive | Neither success nor failure, for example because there is no data: the release pauses. | Break-fix | Failed: the release is taken back |
+| Abort | The canary's weight goes back to 0 and the stable version serves everyone. | Exercise 5 | `undo`, which changes the Rollout's wanted version |
+
+Also used here: HTTPRoute and weights (M9), rolling update (M4), PromQL (M7).
 
 <a id="m11"></a>
 ### M11 · Istio: architecture, traffic management, resilience and mTLS
@@ -462,48 +506,54 @@ Also used here: image and OCIR (M2), Helm chart (M18), Gitea and Argo CD (M19), 
 
 **0-9**  
 [401 vs 403 vs 429](#m16) (M16)  
-
-**0-9**  
 [502 Bad Gateway](#m22) (M22)  
 
 **A**  
+[A/B test](#m10) (M10)  
+[Abort](#m10) (M10)  
 [Access mode](#m12) (M12)  
 [Aggregated ClusterRole](#m13) (M13)  
+[Alertmanager](#m07) (M7)  
 [Allocatable](#m03) (M3)  
+[AnalysisRun](#m10) (M10)  
+[AnalysisTemplate](#m10) (M10)  
 [anti-affinity](#m05) (M5)  
 [Apache APISIX](#m16) (M16)  
 [API gateway](#m16) (M16)  
 [API server (kube-apiserver)](#m01) (M1)  
-[ApisixConsumer](#m16) (M16)  
 [APISIX Ingress Controller](#m16) (M16)  
+[ApisixConsumer](#m16) (M16)  
 [ApisixRoute](#m16) (M16)  
 [ApisixTls](#m16) (M16)  
 [Application](#m19) (M19)  
 [AppProject](#m19) (M19)  
 [Argo CD](#m19) (M19)  
+[Argo Rollouts](#m10) (M10)  
+[Auth token](#m02) (M2)  
 [Authentication vs authorization](#m13) (M13)  
 [Authorization code flow (PKCE)](#m15) (M15)  
 [AuthorizationPolicy](#m11) (M11)  
-[Auth token](#m02) (M2)  
 [Automated sync](#m19) (M19)  
 [automountServiceAccountToken](#m13) (M13)  
 
 **B**  
-[Bound](#m12) (M12)  
+[Blue/green](#m10) (M10)  
 [Bound ServiceAccount token](#m13) (M13)  
+[Bound](#m12) (M12)  
 [BuildConfig](#m20) (M20)  
 
 **C**  
+[Canary release](#m10) (M10)  
 [Canary split](#m09) (M9)  
 [Catch-up (`lab start mN`)](#m22) (M22)  
-[Certificate](#m14) (M14)  
 [cert-manager](#m14) (M14)  
+[Certificate](#m14) (M14)  
 [Chart](#m06) (M6)  
 [Chart.lock](#m18) (M18)  
 [Chart.yaml](#m18) (M18)  
 [Claims](#m15) (M15)  
-[Client](#m15) (M15)  
 [Client certificate user](#m13) (M13)  
+[Client](#m15) (M15)  
 [Cloud controller manager](#m20) (M20)  
 [Cluster add-on](#m20) (M20)  
 [ClusterIP](#m01) (M1)  
@@ -514,31 +564,33 @@ Also used here: image and OCIR (M2), Helm chart (M18), Gitea and Argo CD (M19), 
 [Compartment](#m02) (M2)  
 [ConfigMap](#m02) (M2)  
 [Containerfile](#m02) (M2)  
-[Controller-manager](#m01) (M1)  
 [Control plane](#m01) (M1)  
+[Controller-manager](#m01) (M1)  
 [cooldownPeriod](#m08) (M8)  
 [Cordon](#m04) (M4)  
 [CoreDNS](#m01) (M1)  
+[Counter](#m07) (M7)  
 [CPU throttling](#m03) (M3)  
 [CrashLoopBackOff](#m04) (M4)  
 [Cron scaler](#m08) (M8)  
 [Custom resource (CRD)](#m08) (M8)  
 
 **D**  
-[DaemonSet](#m01) (M1)  
+[`--dry-run`](#m18) (M18)  
 [DaemonSet rolling update](#m05) (M5)  
+[DaemonSet](#m01) (M1)  
 [Default deny](#m13) (M13)  
 [Dependency](#m18) (M18)  
-[Deployment](#m02) (M2)  
 [Deploy repository](#m19) (M19)  
+[Deploy vs release](#m10) (M10)  
+[Deployment](#m02) (M2)  
 [Deprecated vs removed API](#m21) (M21)  
 [DestinationRule](#m11) (M11)  
 [Developer Sandbox](#m20) (M20)  
 [Distribution](#m20) (M20)  
 [DN (distinguished name)](#m15) (M15)  
-[drain](#m04) (M4)  
 [Drain for upgrade](#m21) (M21)  
-[`--dry-run`](#m18) (M18)  
+[drain](#m04) (M4)  
 [Dynamic provisioning](#m12) (M12)  
 
 **E**  
@@ -550,9 +602,10 @@ Also used here: image and OCIR (M2), Helm chart (M18), Gitea and Argo CD (M19), 
 [etcd](#m01) (M1)  
 [Eviction](#m04) (M4)  
 [`exceeded quota`](#m03) (M3)  
+[Expand and contract](#m10) (M10)  
 [External metrics API](#m08) (M8)  
-[ExternalSecret](#m14) (M14)  
 [External Secrets Operator (ESO)](#m14) (M14)  
+[ExternalSecret](#m14) (M14)  
 [externalTrafficPolicy](#m09) (M9)  
 
 **F**  
@@ -562,24 +615,25 @@ Also used here: image and OCIR (M2), Helm chart (M18), Gitea and Argo CD (M19), 
 [Front door](#m22) (M22)  
 
 **G**  
-[Gateway](#m09) (M9)  
 [Gateway API](#m09) (M9)  
+[Gateway](#m09) (M9)  
 [GatewayClass](#m09) (M9)  
+[`git revert` rollback](#m19) (M19)  
 [Gitea](#m19) (M19)  
 [GitOps](#m19) (M19)  
-[`git revert` rollback](#m19) (M19)  
 
 **H**  
+[`_helpers.tpl`](#m18) (M18)  
 [Headless Service](#m09) (M9)  
 [Health status (`Healthy` / `Progressing` / `Degraded` / `Missing`)](#m19) (M19)  
-[Helm](#m01) (M1)  
 [`helm lint`](#m18) (M18)  
 [`helm package`](#m18) (M18)  
 [`helm push`](#m18) (M18)  
 [`helm rollback`](#m06) (M6)  
 [`helm template`](#m06) (M6)  
 [`helm test`](#m18) (M18)  
-[`_helpers.tpl`](#m18) (M18)  
+[Helm](#m01) (M1)  
+[Histogram](#m07) (M7)  
 [Hook](#m18) (M18)  
 [HorizontalPodAutoscaler (HPA)](#m06) (M6)  
 [HTTPRoute](#m09) (M9)  
@@ -594,6 +648,7 @@ Also used here: image and OCIR (M2), Helm chart (M18), Gitea and Argo CD (M19), 
 [ImageStream](#m20) (M20)  
 [Immutable ConfigMap](#m02) (M2)  
 [Impersonation (`--as`)](#m13) (M13)  
+[Inconclusive](#m10) (M10)  
 [Ingress](#m16) (M16)  
 [Init container](#m02) (M2)  
 [iptables mode](#m09) (M9)  
@@ -602,29 +657,30 @@ Also used here: image and OCIR (M2), Helm chart (M18), Gitea and Argo CD (M19), 
 [istiod](#m11) (M11)  
 
 **J**  
+[Jaeger](#m07) (M7)  
 [JWT](#m15) (M15)  
 
 **K**  
 [KEDA](#m08) (M8)  
 [key-auth](#m16) (M16)  
 [Keycloak](#m15) (M15)  
-[kind](#m01) (M1)  
 [`kind-lab`](#m01) (M1)  
-[kubeadm](#m21) (M21)  
+[kind](#m01) (M1)  
+[kube-proxy](#m01) (M1)  
 [`kubeadm upgrade apply`](#m21) (M21)  
+[kubeadm](#m21) (M21)  
 [`kubectl auth can-i`](#m13) (M13)  
 [kubectl context](#m01) (M1)  
 [`kubectl convert`](#m21) (M21)  
 [`kubectl logs` with labels](#m17) (M17)  
 [`kubectl top`](#m06) (M6)  
 [kubelet](#m01) (M1)  
-[kube-proxy](#m01) (M1)  
 
 **L**  
 [Lab CA](#m14) (M14)  
-[Label](#m04) (M4)  
-[Label selector](#m04) (M4)  
 [Lab VM](#m01) (M1)  
+[Label selector](#m04) (M4)  
+[Label](#m04) (M4)  
 [LDAP](#m15) (M15)  
 [limit-count](#m16) (M16)  
 [LimitRange](#m03) (M3)  
@@ -636,6 +692,7 @@ Also used here: image and OCIR (M2), Helm chart (M18), Gitea and Argo CD (M19), 
 **M**  
 [Managed control plane](#m20) (M20)  
 [maxSkew](#m05) (M5)  
+[Metric](#m07) (M7)  
 [Metrics pipeline](#m06) (M6)  
 [Metrics Server](#m01) (M1)  
 [Minor vs patch version](#m21) (M21)  
@@ -649,15 +706,15 @@ Also used here: image and OCIR (M2), Helm chart (M18), Gitea and Argo CD (M19), 
 [Native sidecar](#m02) (M2)  
 [NetworkPolicy](#m13) (M13)  
 [`nindent`](#m18) (M18)  
-[Node](#m01) (M1)  
-[`node`](#m21) (M21)  
 [Node affinity](#m05) (M5)  
 [Node agent](#m17) (M17)  
 [node cycling](#m21) (M21)  
 [Node log files](#m17) (M17)  
 [Node pool](#m20) (M20)  
-[NodePort](#m09) (M9)  
+[Node](#m01) (M1)  
+[`node`](#m21) (M21)  
 [NodePort host ports ≥ 30000](#m01) (M1)  
+[NodePort](#m09) (M9)  
 [nodeSelector](#m05) (M5)  
 [NoExecute](#m05) (M5)  
 [North-south vs east-west](#m09) (M9)  
@@ -669,45 +726,52 @@ Also used here: image and OCIR (M2), Helm chart (M18), Gitea and Argo CD (M19), 
 [OCI image](#m02) (M2)  
 [OCI Logging](#m17) (M17)  
 [OCI Network Load Balancer](#m09) (M9)  
-[OCIR](#m02) (M2)  
 [OCI Vault](#m14) (M14)  
+[OCIR](#m02) (M2)  
 [OCNE](#m20) (M20)  
 [OIDC (OpenID Connect)](#m15) (M15)  
-[OKE](#m02) (M2)  
 [`oke` context](#m02) (M2)  
 [OKE node pool upgrade](#m21) (M21)  
+[OKE](#m02) (M2)  
 [OOMKilled](#m03) (M3)  
 [openid-connect plugin](#m16) (M16)  
 [OpenLDAP](#m15) (M15)  
 [OpenShift](#m20) (M20)  
+[OpenTelemetry (OTel)](#m07) (M7)  
+[OpenTelemetry Collector](#m07) (M7)  
 [Operator](#m08) (M8)  
 [Ordered start](#m12) (M12)  
 [Orphan Pod](#m04) (M4)  
+[OTLP](#m07) (M7)  
 [Owner reference](#m01) (M1)  
 
 **P**  
+[`--prefix`](#m17) (M17)  
+[`--previous`](#m17) (M17)  
+[p95](#m07) (M7)  
 [PeerAuthentication (`STRICT` / `PERMISSIVE`)](#m11) (M11)  
 [Pending](#m03) (M3)  
-[PersistentVolumeClaim (PVC)](#m12) (M12)  
 [PersistentVolume (PV)](#m12) (M12)  
+[PersistentVolumeClaim (PVC)](#m12) (M12)  
 [Platform](#m22) (M22)  
 [Plugin](#m16) (M16)  
 [pluto](#m21) (M21)  
-[Pod](#m02) (M2)  
 [Pod affinity](#m05) (M5)  
 [Pod CIDR](#m01) (M1)  
 [Pod conditions](#m04) (M4)  
-[PodDisruptionBudget (PDB)](#m04) (M4)  
 [Pod phase](#m04) (M4)  
+[Pod](#m02) (M2)  
+[PodDisruptionBudget (PDB)](#m04) (M4)  
 [pollingInterval](#m08) (M8)  
 [Preemption](#m05) (M5)  
-[`--prefix`](#m17) (M17)  
 [preStop hook](#m04) (M4)  
-[`--previous`](#m17) (M17)  
 [PriorityClass](#m05) (M5)  
 [progressDeadlineSeconds](#m04) (M4)  
 [Project](#m20) (M20)  
 [Projected token volume](#m13) (M13)  
+[Prometheus Operator](#m07) (M7)  
+[Prometheus](#m07) (M7)  
+[PromQL](#m07) (M7)  
 [Prune](#m19) (M19)  
 
 **Q**  
@@ -719,18 +783,19 @@ Also used here: image and OCIR (M2), Helm chart (M18), Gitea and Argo CD (M19), 
 [Realm](#m15) (M15)  
 [Reclaim policy](#m12) (M12)  
 [Reconciliation loop](#m01) (M1)  
+[Recording rule](#m07) (M7)  
 [Recreate strategy](#m04) (M4)  
 [Refresh](#m19) (M19)  
 [refreshInterval](#m14) (M14)  
-[Release](#m06) (M6)  
-[`.Release`](#m18) (M18)  
 [Release as a commit](#m22) (M22)  
 [Release Secret](#m06) (M6)  
+[Release](#m06) (M6)  
+[`.Release`](#m18) (M18)  
 [renewBefore](#m14) (M14)  
 [ReplicaSet](#m02) (M2)  
 [Resource limit](#m03) (M3)  
-[ResourceQuota](#m03) (M3)  
 [Resource request](#m03) (M3)  
+[ResourceQuota](#m03) (M3)  
 [resume](#m04) (M4)  
 [Retries](#m11) (M11)  
 [Revision](#m06) (M6)  
@@ -738,31 +803,35 @@ Also used here: image and OCIR (M2), Helm chart (M18), Gitea and Argo CD (M19), 
 [RoleBinding](#m13) (M13)  
 [rollback](#m02) (M2)  
 [Rolling update](#m04) (M4)  
-[Rollout](#m02) (M2)  
 [Rollout pause](#m04) (M4)  
+[Rollout](#m02) (M2)  
+[Rollout](#m10) (M10)  
 [Rootless Podman](#m01) (M1)  
 [Route](#m20) (M20)  
 
 **S**  
+[`--since`](#m17) (M17)  
+[Scale to zero](#m08) (M8)  
+[Scale-down stabilization](#m06) (M6)  
 [ScaledJob](#m08) (M8)  
 [ScaledObject](#m08) (M8)  
-[Scale-down stabilization](#m06) (M6)  
 [scaler](#m08) (M8)  
-[Scale to zero](#m08) (M8)  
 [SCC (`restricted-v2`)](#m20) (M20)  
 [Scheduler (kube-scheduler)](#m01) (M1)  
+[Scrape](#m07) (M7)  
 [Seat number (`$NN`)](#m02) (M2)  
 [Secret](#m02) (M2)  
 [SecretStore](#m14) (M14)  
 [Self-heal](#m19) (M19)  
 [Server-side dry run](#m21) (M21)  
-[Service](#m01) (M1)  
-[ServiceAccount](#m13) (M13)  
 [Service mesh](#m11) (M11)  
 [Service types](#m02) (M2)  
+[Service](#m01) (M1)  
+[ServiceAccount](#m13) (M13)  
+[ServiceMonitor](#m07) (M7)  
+[Shadow traffic (mirroring)](#m10) (M10)  
 [Sidecar injection](#m11) (M11)  
 [SIGTERM and grace period](#m04) (M4)  
-[`--since`](#m17) (M17)  
 [SPIFFE identity](#m11) (M11)  
 [SSH tunnel to localhost:13389](#m01) (M1)  
 [Startup probe](#m03) (M3)  
@@ -773,23 +842,24 @@ Also used here: image and OCIR (M2), Helm chart (M18), Gitea and Argo CD (M19), 
 [StorageClass](#m20) (M20)  
 [Structured logs (JSON)](#m17) (M17)  
 [Subset](#m11) (M11)  
-[`Synced` and `Healthy` but broken](#m22) (M22)  
 [Sync status (`Synced` / `OutOfSync`)](#m19) (M19)  
+[`Synced` and `Healthy` but broken](#m22) (M22)  
 
 **T**  
+[`--timestamps`](#m17) (M17)  
 [Taint](#m05) (M5)  
-[targetPort](#m02) (M2)  
 [Target utilization](#m06) (M6)  
+[targetPort](#m02) (M2)  
 [Template](#m18) (M18)  
 [Tenancy namespace](#m02) (M2)  
 [The `lab` command](#m01) (M1)  
 [Timeout](#m11) (M11)  
-[`--timestamps`](#m17) (M17)  
 [TLS Secret](#m14) (M14)  
 [Toleration](#m05) (M5)  
-[topologyKey](#m05) (M5)  
 [Topology spread constraint](#m05) (M5)  
+[topologyKey](#m05) (M5)  
 [`toYaml`](#m18) (M18)  
+[Trace and span](#m07) (M7)  
 [trafficDistribution](#m09) (M9)  
 [Trigger](#m08) (M8)  
 [TriggerAuthentication](#m08) (M8)  
@@ -800,9 +870,9 @@ Also used here: image and OCIR (M2), Helm chart (M18), Gitea and Argo CD (M19), 
 [User federation](#m15) (M15)  
 
 **V**  
+[Values precedence](#m18) (M18)  
 [Values](#m06) (M6)  
 [`.Values`](#m18) (M18)  
-[Values precedence](#m18) (M18)  
 [values.schema.json](#m18) (M18)  
 [VCN-native pod networking](#m20) (M20)  
 [Version skew policy](#m21) (M21)  
@@ -816,5 +886,4 @@ Also used here: image and OCIR (M2), Helm chart (M18), Gitea and Argo CD (M19), 
 [Workload identity](#m14) (M14)  
 
 **X**  
-[xDS](#m11) (M11)
-
+[xDS](#m11) (M11)  
