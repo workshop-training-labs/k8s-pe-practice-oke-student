@@ -125,6 +125,8 @@ http_request_duration_seconds_bucket{le="0.25",method="GET",route="/api/info"} 3
 http_request_duration_seconds_count{method="GET",route="/api/info"} 303.0
 ```
 
+Only `/healthz` lines? The Pods are a few seconds old and have not had a shop request yet: run the last command again.
+
 That's the whole format: a name, labels in braces, a number. Two kinds appear here:
 
 - **Counter** (`…_total`): only goes up, and starts again at 0 when the Pod restarts. The value itself says little; its **speed** says everything.
@@ -361,7 +363,7 @@ kubectl set env deploy/web OTEL_SERVICE_NAME=web \
   OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-opentelemetry-collector.monitoring.svc:4318 \
   OTEL_SEMCONV_STABILITY_OPT_IN=http OTEL_METRIC_EXPORT_INTERVAL=15000
 kubectl rollout status deploy/web
-kubectl logs deploy/web | grep OTEL
+kubectl logs -l app=web --tail=-1 | grep OTEL
 ```
 
 **Expected:** `OTEL: exporting to http://otel-opentelemetry-collector.monitoring.svc:4318 as web`
