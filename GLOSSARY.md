@@ -74,6 +74,8 @@ Versions as on your lab VM (`~/lab/VERSIONS.txt`): Kubernetes 1.36, kind 0.33, P
 | imagePullSecret | A `kubernetes.io/dockerconfigjson` Secret the kubelet uses to pull from a private registry. | `ocir-pull` | A Secret mounted into the app |
 | ImagePullBackOff | The Pod can't pull its image (wrong path or tag, or no pull secret); the kubelet retries with growing delays. | `ImagePullBackOff` | CrashLoopBackOff (M4), where the image runs and then exits |
 
+## Day 2
+
 <a id="m03"></a>
 ### M3 · Probes, requests and limits, QoS, namespaces and quotas
 
@@ -94,32 +96,6 @@ Versions as on your lab VM (`~/lab/VERSIONS.txt`): Kubernetes 1.36, kind 0.33, P
 | ResourceQuota | A cap per namespace on total requests, limits and object counts. | `describe resourcequota` | LimitRange, which works per container |
 | LimitRange | Default and maximum requests and limits per container in a namespace; fills in what a Pod leaves out. | `kubectl describe limitrange` | ResourceQuota |
 | `exceeded quota` | The API server rejects a create that would go over a ResourceQuota; for Deployments the error appears on the ReplicaSet's events. | `exceeded quota` | Pending: a quota rejection creates no Pod at all |
-
-<a id="m20"></a>
-### M20 · Distributions: OKE, OCNE and OpenShift basics
-
-| Term | What it is | Where you meet it in the lab | Don't confuse with |
-|---|---|---|---|
-| Distribution | Upstream Kubernetes plus a vendor's choices: installer, OS, network plugin, storage, add-ons, support and upgrades. | Exercise 1 "One API, two clusters" | A fork: the API is the same |
-| Managed control plane | On OKE, Oracle runs the API server and etcd; you don't see them as Pods. | Exercise 1.4 "Can you see the control plane?" | kind, where the control plane is a container you can inspect |
-| Node pool | A group of OKE worker nodes with one shape, image and Kubernetes version; scaled and upgraded together. | Exercise 1.2 "Where does a node come from?" | An OCI instance pool (identical VMs from one template) |
-| Enhanced cluster | The OKE cluster type with add-ons, workload identity (M14) and more; the course cluster is one. | `ENHANCED_CLUSTER` | Basic cluster, which lacks those features |
-| Flannel / VCN-native pod networking | Two OKE network options: flannel gives Pods an overlay network; VCN-native gives each Pod an IP from the VCN. The course cluster uses flannel. | `FLANNEL_OVERLAY` | kindnet, kind's own plugin |
-| Cluster add-on | A component OKE installs and updates for you (CoreDNS, kube-proxy, CertManager, Metrics Server, Istio …). | `oci ce cluster list-addons` | Something you install with Helm yourself |
-| Cloud controller manager | The OKE component that links nodes to their OCI VMs (`providerID` is the node's OCID), adds shape, fault-domain and zone labels, and creates load balancers. | `providerID` | The controller-manager (M1), which runs Kubernetes' own loops |
-| StorageClass | Names a provisioner and its parameters; a claim that names it gets a volume created on demand. | `kubectl --context oke get storageclass` | A PersistentVolume, which is the volume itself |
-| OCNE | Oracle Cloud Native Environment: Oracle's Kubernetes for your own servers or VMs (reading only). | Exercise 3 "Where OCNE fits" | OKE, which is the managed service |
-| OpenShift | Red Hat's Kubernetes distribution with builds, Routes, Projects and stricter security defaults. | Developer Sandbox | OKD (the community build) |
-| Developer Sandbox | A free, time-limited OpenShift account with one or two Projects. | `oc login --server="$SERVER"` | A full cluster: you are a user, not an admin |
-| `oc` | The OpenShift CLI: all of kubectl plus OpenShift commands. | `oc whoami` | kubectl, which also works there |
-| Project | OpenShift's namespace with a default network policy, quota and role bindings attached. | `oc project` | A plain namespace |
-| BuildConfig / ImageStream | Build an image inside the cluster from Git or a local directory, and track its tags in an ImageStream. | `oc new-build` / `oc start-build` | `podman build` on your VM |
-| Route | OpenShift's HTTP(S) ingress object, older than Ingress and Gateway API. | `oc create route edge web --service web` | An Ingress |
-| SCC (`restricted-v2`) | Security Context Constraints: OpenShift runs containers with a random non-root UID by default. | `restricted-v2` | Pod Security admission in upstream Kubernetes |
-
-Also used here: Node (M1), Allocatable (M3), OKE (M2), compartment (M2).
-
-## Day 2
 
 <a id="m04"></a>
 ### M4 · Pod lifecycle, rollouts, disruption budgets and labels
@@ -399,25 +375,6 @@ Also used here: Secret (M2), NodePort host ports (M1), Helm (M1).
 
 Also used here: TLS Secret and Certificate (M14), Keycloak, JWT, claims (M15), etcd (M1).
 
-<a id="m21"></a>
-### M21 · Upgrades and patching
-
-| Term | What it is | Where you meet it in the lab | Don't confuse with |
-|---|---|---|---|
-| Minor vs patch version | `1.36` → `1.37` is a minor upgrade (APIs can be removed); `1.36.4` → `1.36.7` is a patch. | `kubectl version` | A major version |
-| Deprecated vs removed API | Deprecated: still served, with a warning. Removed: the API server rejects it. | `deprecated` | The resource kind, which continues under a new version |
-| pluto | Finds manifests and Helm releases that use deprecated or removed API versions. | `pluto` | A linter for YAML style |
-| Server-side dry run | The API server validates a manifest against its own API versions and admission, without storing anything. | `kubectl apply --dry-run=server` | `--dry-run=client`, which checks nothing on the server |
-| `kubectl convert` | A kubectl plugin that rewrites manifests to a newer `apiVersion`; it only knows API versions its own release still has. | `kubectl convert` | A server dry run, which is what tells you whether fields changed too |
-| Version skew policy | The kubelet may be up to three minors older than the API server, never newer. Upgrade the control plane first, one minor at a time. | `skew` | Client version: kubectl may differ by one minor |
-| kubeadm | The tool that installs and upgrades kubeadm-based clusters such as kind's nodes. | `kubeadm upgrade plan` | kubectl |
-| `kubeadm upgrade apply` / `node` | `apply` upgrades the first control-plane node; `node` upgrades the other nodes' configuration. | `kubeadm upgrade apply` | Upgrading the kubelet package, a separate step |
-| Drain for upgrade | Before a node's kubelet is upgraded, its Pods are evicted; DaemonSet Pods stay (`--ignore-daemonsets`) and emptyDir data is lost (`--delete-emptydir-data`). | `--ignore-daemonsets --delete-emptydir-data` | Deleting the node |
-| Uncordon | Mark a node schedulable again after its upgrade. | `kubectl uncordon` | Drain |
-| OKE node pool upgrade / node cycling | Upgrade the control plane in OCI, then the node pool's version; cycling adds a new node (surge), drains an old one and deletes it, one node at a time (instructor demo). | `cycle` | Upgrading kind by hand |
-
-Also used here: drain and PDB (M4), kubelet and static Pod (M1), node pool (M20).
-
 ## Day 5
 
 <a id="m17"></a>
@@ -482,6 +439,49 @@ Also used here: chart, values, release, revision, `helm rollback` (M6), OCIR and
 | AppProject | Limits which repositories, destinations and resource kinds Applications may use. | `destinations` | A Kubernetes namespace |
 
 Also used here: HPA (M6), Helm chart and values (M18), Keycloak and OIDC (M15, instructor demo).
+
+<a id="m20"></a>
+### M20 · Distributions: OKE, OCNE and OpenShift basics
+
+| Term | What it is | Where you meet it in the lab | Don't confuse with |
+|---|---|---|---|
+| Distribution | Upstream Kubernetes plus a vendor's choices: installer, OS, network plugin, storage, add-ons, support and upgrades. | Exercise 1 "One API, two clusters" | A fork: the API is the same |
+| Managed control plane | On OKE, Oracle runs the API server and etcd; you don't see them as Pods. | Exercise 1.4 "Can you see the control plane?" | kind, where the control plane is a container you can inspect |
+| Node pool | A group of OKE worker nodes with one shape, image and Kubernetes version; scaled and upgraded together. | Exercise 1.2 "Where does a node come from?" | An OCI instance pool (identical VMs from one template) |
+| Enhanced cluster | The OKE cluster type with add-ons, workload identity (M14) and more; the course cluster is one. | `ENHANCED_CLUSTER` | Basic cluster, which lacks those features |
+| Flannel / VCN-native pod networking | Two OKE network options: flannel gives Pods an overlay network; VCN-native gives each Pod an IP from the VCN. The course cluster uses flannel. | `FLANNEL_OVERLAY` | kindnet, kind's own plugin |
+| Cluster add-on | A component OKE installs and updates for you (CoreDNS, kube-proxy, CertManager, Metrics Server, Istio …). | `oci ce cluster list-addons` | Something you install with Helm yourself |
+| Cloud controller manager | The OKE component that links nodes to their OCI VMs (`providerID` is the node's OCID), adds shape, fault-domain and zone labels, and creates load balancers. | `providerID` | The controller-manager (M1), which runs Kubernetes' own loops |
+| StorageClass | Names a provisioner and its parameters; a claim that names it gets a volume created on demand. | `kubectl --context oke get storageclass` | A PersistentVolume, which is the volume itself |
+| OCNE | Oracle Cloud Native Environment: Oracle's Kubernetes for your own servers or VMs (reading only). | Exercise 3 "Where OCNE fits" | OKE, which is the managed service |
+| OpenShift | Red Hat's Kubernetes distribution with builds, Routes, Projects and stricter security defaults. | Developer Sandbox | OKD (the community build) |
+| Developer Sandbox | A free, time-limited OpenShift account with one or two Projects. | `oc login --server="$SERVER"` | A full cluster: you are a user, not an admin |
+| `oc` | The OpenShift CLI: all of kubectl plus OpenShift commands. | `oc whoami` | kubectl, which also works there |
+| Project | OpenShift's namespace with a default network policy, quota and role bindings attached. | `oc project` | A plain namespace |
+| BuildConfig / ImageStream | Build an image inside the cluster from Git or a local directory, and track its tags in an ImageStream. | `oc new-build` / `oc start-build` | `podman build` on your VM |
+| Route | OpenShift's HTTP(S) ingress object, older than Ingress and Gateway API. | `oc create route edge web --service web` | An Ingress |
+| SCC (`restricted-v2`) | Security Context Constraints: OpenShift runs containers with a random non-root UID by default. | `restricted-v2` | Pod Security admission in upstream Kubernetes |
+
+Also used here: Node (M1), Allocatable (M3), OKE (M2), compartment (M2).
+
+<a id="m21"></a>
+### M21 · Upgrades and patching
+
+| Term | What it is | Where you meet it in the lab | Don't confuse with |
+|---|---|---|---|
+| Minor vs patch version | `1.36` → `1.37` is a minor upgrade (APIs can be removed); `1.36.4` → `1.36.7` is a patch. | `kubectl version` | A major version |
+| Deprecated vs removed API | Deprecated: still served, with a warning. Removed: the API server rejects it. | `deprecated` | The resource kind, which continues under a new version |
+| pluto | Finds manifests and Helm releases that use deprecated or removed API versions. | `pluto` | A linter for YAML style |
+| Server-side dry run | The API server validates a manifest against its own API versions and admission, without storing anything. | `kubectl apply --dry-run=server` | `--dry-run=client`, which checks nothing on the server |
+| `kubectl convert` | A kubectl plugin that rewrites manifests to a newer `apiVersion`; it only knows API versions its own release still has. | `kubectl convert` | A server dry run, which is what tells you whether fields changed too |
+| Version skew policy | The kubelet may be up to three minors older than the API server, never newer. Upgrade the control plane first, one minor at a time. | `skew` | Client version: kubectl may differ by one minor |
+| kubeadm | The tool that installs and upgrades kubeadm-based clusters such as kind's nodes. | `kubeadm upgrade plan` | kubectl |
+| `kubeadm upgrade apply` / `node` | `apply` upgrades the first control-plane node; `node` upgrades the other nodes' configuration. | `kubeadm upgrade apply` | Upgrading the kubelet package, a separate step |
+| Drain for upgrade | Before a node's kubelet is upgraded, its Pods are evicted; DaemonSet Pods stay (`--ignore-daemonsets`) and emptyDir data is lost (`--delete-emptydir-data`). | `--ignore-daemonsets --delete-emptydir-data` | Deleting the node |
+| Uncordon | Mark a node schedulable again after its upgrade. | `kubectl uncordon` | Drain |
+| OKE node pool upgrade / node cycling | Upgrade the control plane in OCI, then the node pool's version; cycling adds a new node (surge), drains an old one and deletes it, one node at a time (instructor demo). | `cycle` | Upgrading kind by hand |
+
+Also used here: drain and PDB (M4), kubelet and static Pod (M1), node pool (M20).
 
 <a id="m22"></a>
 ### M22 · Capstone: how the tools fit together

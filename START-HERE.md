@@ -1,6 +1,6 @@
 # Start here · Day 1, first 15 minutes
 
-Welcome to **Kubernetes Platform Engineering** (7-11 December 2026). Do these things at the start of Day 1, before Module 1. Your instructor gives you a slip with your seat details (lab VM address, seat name, OCI compartment) and the shared SSH key.
+Welcome to **Kubernetes Platform Engineering**. Do these things at the start of Day 1, before Module 1. Your instructor gives you a slip with your seat details (lab VM address, seat name, OCI compartment) and the shared SSH key.
 
 **The story:** this week you are the new **platform team of Kestrel Goods**, a made-up online shop. The shop is the course app (a web tier and Redis, later PostgreSQL). Every module starts with a **ticket** from someone in the company, and the exercises are how you close it. By Friday the shop runs on the platform you built: from Git, through a gateway, with sign-in, logs and autoscaling.
 
@@ -19,7 +19,7 @@ If SSH times out from your network (some company networks block port 22), tell t
 
 ## 2. Activate your Red Hat Developer Sandbox (10 minutes)
 
-On Day 1 we compare Kubernetes distributions, including **Red Hat OpenShift** (Module 20). You'll use the free **Red Hat Developer Sandbox**: a personal OpenShift project in Red Hat's cloud. Activate it now, because activation can take a few minutes and may ask you to verify a phone number or email address.
+On Day 5 we compare Kubernetes distributions, including **Red Hat OpenShift** (Module 20). You'll use the free **Red Hat Developer Sandbox**: a personal OpenShift project in Red Hat's cloud. Activate it in the first days, because activation can take a few minutes and may ask you to verify a phone number or email address.
 
 1. **Create a free Red Hat account**, or sign in with one you already have: <https://developers.redhat.com/register>
 2. **Open <https://developers.redhat.com/developer-sandbox>** and choose to start your sandbox. Complete the verification Red Hat asks for.

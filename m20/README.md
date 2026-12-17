@@ -563,12 +563,6 @@ The lesson: a manifest is portable only if it avoids names that belong to one cl
 
 **Close the ticket (KG-120):** write the one-page answer for the CTO as three rows (OKE, OCNE, OpenShift) and three columns: who runs the control plane, what you still operate, and one thing you found in this module's exercises. Your instructor compares answers at the end of the day.
 
-## End of Day 1 at Kestrel Goods
-
-> At 17:50 a message arrives from the storefront team: "Today's release dropped 14 orders in the 40 seconds it took. And the cloud team patches every node tomorrow night. Will the shop survive both?"
->
-> **Tomorrow's first ticket:** KG-104.
-
 ## Clean-up
 
 ```bash

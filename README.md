@@ -20,8 +20,7 @@ Everything you need for the hands-on labs. It is already on your lab VM in `~/la
 |---|---|---|---|---|
 | 1 | M1 · Lab platform and Kubernetes architecture | [m01/README.md](m01/README.md) | kind 7 | [m01-slides.pdf](slides/m01-slides.pdf) |
 | 1 | M2 · Images, Pods, Deployments, Services and configuration | [m02/README.md](m02/README.md) | your track 7, OKE 2 | [m02-slides.pdf](slides/m02-slides.pdf) |
-| 1 | M3 · Probes, requests and limits, QoS, namespaces and quotas | [m03/README.md](m03/README.md) | your track 2, kind 2 | [m03-slides.pdf](slides/m03-slides.pdf) |
-| 1 | M20 · Distributions: OKE, OCNE and OpenShift basics | [m20/README.md](m20/README.md) | kind and OKE 2, OKE 1 | [m20-slides.pdf](slides/m20-slides.pdf) |
+| 2 | M3 · Probes, requests and limits, QoS, namespaces and quotas | [m03/README.md](m03/README.md) | your track 2, kind 2 | [m03-slides.pdf](slides/m03-slides.pdf) |
 | 2 | M4 · Pod lifecycle, rollouts, disruption budgets and labels | [m04/README.md](m04/README.md) | your track 3, kind 2 | [m04-slides.pdf](slides/m04-slides.pdf) |
 | 2 | M5 · Scheduling: affinity, topology spread, taints, DaemonSets and static Pods | [m05/README.md](m05/README.md) | your track 4, kind 4 | [m05-slides.pdf](slides/m05-slides.pdf) |
 | 2 | M6 · Helm basics, the metrics pipeline and the Horizontal Pod Autoscaler | [m06/README.md](m06/README.md) | your track 4, kind 1 | [m06-slides.pdf](slides/m06-slides.pdf) |
@@ -35,10 +34,11 @@ Everything you need for the hands-on labs. It is already on your lab VM in `~/la
 | 4 | M14 · TLS with cert-manager, secrets with External Secrets | [m14/README.md](m14/README.md) | your track 4, OKE 1 | [m14-slides.pdf](slides/m14-slides.pdf) |
 | 4 | M15 · Identity: OpenLDAP, Keycloak and OIDC | [m15/README.md](m15/README.md) | kind 5 | [m15-slides.pdf](slides/m15-slides.pdf) |
 | 4 | M16 · API gateway: APISIX, with TLS and tokens | [m16/README.md](m16/README.md) | kind 5 | [m16-slides.pdf](slides/m16-slides.pdf) |
-| 4 | M21 · Upgrades and patching | [m21/README.md](m21/README.md) | your track 1, kind 4 | [m21-slides.pdf](slides/m21-slides.pdf) |
 | 5 | M17 · Logging: from `kubectl logs` to a log pipeline | [m17/README.md](m17/README.md) | your track 3, kind 2, OKE 1 | [m17-slides.pdf](slides/m17-slides.pdf) |
 | 5 | M18 · Helm chart authoring | [m18/README.md](m18/README.md) | your track 6, OKE 1 | [m18-slides.pdf](slides/m18-slides.pdf) |
 | 5 | M19 · GitOps with Argo CD | [m19/README.md](m19/README.md) | kind 8 | [m19-slides.pdf](slides/m19-slides.pdf) |
+| 5 | M20 · Distributions: OKE, OCNE and OpenShift basics | [m20/README.md](m20/README.md) | kind and OKE 2, OKE 1 | [m20-slides.pdf](slides/m20-slides.pdf) |
+| 5 | M21 · Upgrades and patching | [m21/README.md](m21/README.md) | your track 1, kind 4 | [m21-slides.pdf](slides/m21-slides.pdf) |
 | 5 | M22 · Capstone: how the tools fit together | [m22/README.md](m22/README.md) | kind 7, OKE 1 | [m22-slides.pdf](slides/m22-slides.pdf) |
 
 More modules are added here as the course goes on. Each module ends with a clean-up step and starts from a small baseline: a running cluster, Metrics Server and the `localhost/web` image. If you fall behind, `lab start mN` brings you to the start of module N.

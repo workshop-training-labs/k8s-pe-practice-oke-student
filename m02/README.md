@@ -696,6 +696,12 @@ Keep `localhost/web:1.0` in kind, the OCIR repository and the `ocir-pull` Secret
 
 **Close the ticket (KG-102):** show the developers the shop answering on kind with its Redis (Exercise 5), and the same image, pulled from OCIR, answering on OKE (Exercise 9).
 
+## End of Day 1 at Kestrel Goods
+
+> At 17:50 a message arrives from the storefront team: "Today's release dropped 14 orders in the 40 seconds it took. And the cloud team patches every node tomorrow night. Will the shop survive both?"
+>
+> **Tomorrow's first ticket:** KG-103.
+
 ## Troubleshooting
 
 | Symptom | Likely cause | Fix |
