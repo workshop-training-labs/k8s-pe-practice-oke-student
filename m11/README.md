@@ -225,7 +225,7 @@ for i in $(seq 40); do $C curl -s -o /dev/null -w '%{http_code}\n' web/api/info;
 kubectl -n mesh logs deploy/client -c istio-proxy --tail=40 | grep ' 503 ' | tail -1
 ```
 
-**Expected:** about half `503` both times (measured: 18 of 40, then 23 of 40), and a log line with `503 FI fault_filter_abort`. Injected aborts happen in the caller's proxy **before** the retry logic, so retries can't hide them. Retries do help with real upstream failures. In production, retries multiply the load on a struggling service: pair them with timeouts and outlier detection (circuit breaking: eject an endpoint after N consecutive 5xx).
+**Expected:** about half `503` both times (measured: 18 of 40, then 23 of 40), and a log line with `503 FI fault_filter_abort`. The proxy writes its log in batches: if no line shows yet, wait a few seconds and run the last command again. Injected aborts happen in the caller's proxy **before** the retry logic, so retries can't hide them. Retries do help with real upstream failures. In production, retries multiply the load on a struggling service: pair them with timeouts and outlier detection (circuit breaking: eject an endpoint after N consecutive 5xx).
 
 ```bash
 kubectl apply -f 02-traffic.yaml            # back to the 80/20 routes, no faults
