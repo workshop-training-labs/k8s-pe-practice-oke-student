@@ -405,7 +405,7 @@ kubectl -n logging rollout status deploy/log-sink
 sleep 60; kubectl -n logging logs deploy/log-sink | grep -c lost-
 ```
 
-`0`: the `lost-` requests never arrive, just as in M17's break-fix. With memory buffering and the chart's retry limit, a chunk that `cannot be retried` is dropped. The application ran fine the whole time; only its logs are gone, and nobody noticed. Lessons: alert on the pipeline itself (`fluentbit_output_errors_total`, `fluentbit_output_retries_failed_total`, or the backend's ingestion rate), not only on the apps; for logs you can't lose, use `storage.type filesystem` and a higher `Retry_Limit`.
+Usually `0`: the `lost-` requests never arrive, just as in M17's break-fix. With memory buffering and the chart's retry limit, a chunk that `cannot be retried` is dropped. If you see `6`, the sink was back before Fluent Bit's last retry and the lines arrived late; a longer outage loses them for good. The application ran fine the whole time; only its logs are gone, and nobody noticed. Lessons: alert on the pipeline itself (`fluentbit_output_errors_total`, `fluentbit_output_retries_failed_total`, or the backend's ingestion rate), not only on the apps; for logs you can't lose, use `storage.type filesystem` and a higher `Retry_Limit`.
 
 </details>
 
