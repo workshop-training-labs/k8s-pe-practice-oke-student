@@ -30,7 +30,7 @@ Names with random suffixes, times and measured numbers will differ on yours.
 lab status
 lab start m07                       # makes sure localhost/web:1.0 is current and in kind
 kubectl get ns monitoring 2>/dev/null || echo "no monitoring yet"
-lab images m07                      # load this module's pre-pulled images into kind (2-3 min)
+lab images m07                      # load this module's pre-pulled images into kind (3-4 min)
 cp -r ~/lab/course/m07 ~/lab/work/ && cd ~/lab/work/m07
 ```
 
@@ -142,7 +142,7 @@ kubectl apply -f 02-servicemonitor.yaml
 curl -s localhost:30090/api/v1/targets | jq -r '.data.activeTargets[] | select(.labels.job=="web") | "\(.health)  \(.labels.pod)  \(.scrapeUrl)"'
 ```
 
-Repeat the last command until it answers; it can take up to a minute.
+Repeat the last command until it answers; it can take up to a minute and a half.
 
 **Expected:** **two** lines, one per Pod, with Pod IP addresses and port 8080. The Service is only used to *find* the Pods (through its EndpointSlice, M9). Scraping through the Service would reach a random Pod each time, and two counters would be mixed into nonsense.
 
@@ -241,7 +241,7 @@ kubectl apply -f 04-alert.yaml
 curl -s localhost:30090/api/v1/rules | jq -r '.data.groups[].rules[] | "\(.type)  \(.name)  \(.state // "-")"'
 ```
 
-**Expected** (after up to a minute): two `recording` lines and `alerting  WebErrorRateHigh  inactive`.
+**Expected** (after up to a minute and a half): two `recording` lines and `alerting  WebErrorRateHigh  inactive`.
 
 **4.2 Break the shop.** Predict first: how long until the alert fires?
 

@@ -34,8 +34,8 @@ Names with random suffixes, times and measured numbers will differ on yours.
 
 ```bash
 lab status
-lab images m10                      # load this module's pre-pulled images into kind (2-3 min)
-lab start m10                       # web 1.0, 1.1, 1.2, Prometheus and the Gateway (about 3 min)
+lab images m10                      # load this module's pre-pulled images into kind (1-2 min)
+lab start m10                       # web 1.0, 1.1, 1.2, Prometheus and the Gateway (1-2 min)
 kubectl get gateway shop
 kubectl -n monitoring get pods
 cp -r ~/lab/course/m10 ~/lab/work/ && cd ~/lab/work/m10
