@@ -18,7 +18,7 @@ All outputs below are real: a lab VM with a fresh kind cluster, 3 December 2026.
 
 ## The three ideas behind this module
 
-1. **CPU is the wrong signal for queue workers.** A worker that waits on a queue uses almost no CPU, whether 0 or 5,000 jobs are waiting. The right signal is **how much work is waiting**: the queue length, the consumer lag or the number of rows to process. The HPA from M7 can't read a queue, and it can never go below 1 replica.
+1. **CPU is the wrong signal for queue workers.** A worker that waits on a queue uses almost no CPU, whether 0 or 5,000 jobs are waiting. The right signal is **how much work is waiting**: the queue length, the consumer lag or the number of rows to process. The HPA from M6 can't read a queue, and it can never go below 1 replica.
 2. **KEDA (Kubernetes Event-Driven Autoscaling) adds that signal and adds zero.** You write one small object, a **ScaledObject**, that says "scale Deployment X on queue Y, target N jobs per Pod, min 0, max 10". KEDA then does two jobs:
    - **0 ↔ 1 is done by the KEDA operator itself.** It checks the queue every few seconds and switches the Deployment on or off.
    - **1 ↔ N is done by an ordinary HPA** that KEDA creates for you (`keda-hpa-<name>`). KEDA feeds it the queue length as an **external metric**.
@@ -39,7 +39,7 @@ cp -r ~/lab/course/m08 ~/lab/work/ && cd ~/lab/work/m08
 
 **Expected:** `4 of 4 nodes Ready` and `no keda yet`.
 
-**Why KEDA?** The HPA (M7) scales on CPU or memory, never below 1 replica. Work that arrives in a queue, a topic or on a schedule needs a different signal, and when the queue is empty the right number of workers is **zero**. KEDA adds both, without replacing the HPA.
+**Why KEDA?** The HPA (M6) scales on CPU or memory, never below 1 replica. Work that arrives in a queue, a topic or on a schedule needs a different signal, and when the queue is empty the right number of workers is **zero**. KEDA adds both, without replacing the HPA.
 
 > **Your track in this module:** Exercise 1: your track · Exercise 2: your track · Exercise 3: your track · Exercise 4: no cluster needed · Break-fix challenge: your track.
 
@@ -92,7 +92,7 @@ Three Deployments, three jobs:
 - **`keda-operator-metrics-apiserver`** serves queue lengths as **external metrics** to the HPA.
 - **`keda-admission-webhooks`** validates your YAML.
 
-The `external.metrics.k8s.io` APIService is served by KEDA: the same aggregation layer Metrics Server uses for `metrics.k8s.io` (M7).
+The `external.metrics.k8s.io` APIService is served by KEDA: the same aggregation layer Metrics Server uses for `metrics.k8s.io` (M6).
 
 ## Exercise 2: Scale a worker on queue length, from zero (2.10)
 
@@ -222,7 +222,7 @@ kubectl get --raw "/apis/external.metrics.k8s.io/v1beta1/namespaces/default/s0-r
 "0"
 ```
 
-The HPA has an `External` metric `s0-redis-jobs` (trigger 0, type redis, list `jobs`) with a target of 5 per replica; the raw external metrics API returns the current list length, `0` now. Same formula as M7: `ceil(50 / 5) = 10`. KEDA only supplies the number.
+The HPA has an `External` metric `s0-redis-jobs` (trigger 0, type redis, list `jobs`) with a target of 5 per replica; the raw external metrics API returns the current list length, `0` now. Same formula as M6: `ceil(50 / 5) = 10`. KEDA only supplies the number.
 
 ## Exercise 3: Scale on a schedule
 
@@ -272,7 +272,7 @@ and, from the watch (times added here for reading):
 
 | Tool | Scales on | Min | Typical use |
 |---|---|---|---|
-| HPA (M7) | CPU, memory, custom metrics | 1 | web and API tiers |
+| HPA (M6) | CPU, memory, custom metrics | 1 | web and API tiers |
 | KEDA ScaledObject | 70+ event sources (queues, streams, DBs, Prometheus, cron, HTTP add-on) | **0** | workers, consumers, batch |
 | KEDA ScaledJob | the same | 0 | one Job per message (long, independent tasks) |
 | VPA | observed usage → requests | — | right-sizing, not scaling out |

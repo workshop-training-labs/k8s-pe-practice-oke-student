@@ -1,335 +1,372 @@
-# M14 · Identity: OpenLDAP, Keycloak and OpenID Connect
+# M14 · TLS with cert-manager, and secrets from a secret manager with External Secrets
 
-Outline topic 4.4, plus the LDAP note. You run a company directory (OpenLDAP), put Keycloak in front of it as the identity provider, read the tokens it issues, and sign in to a small web app with OpenID Connect, as an LDAP user, with group membership arriving as a claim.
+Outline topics 4.1 and 4.2. You build a small certificate authority with cert-manager, serve the web tier over HTTPS with a certificate that renews itself, then stop keeping passwords in YAML: External Secrets syncs them from a secret manager, first a simulated one on kind, then **OCI Vault** on OKE with no API keys anywhere, through workload identity.
 
-> **Ticket KG-114** · from: HR and IT
+> **Ticket KG-114** · from: the auditors
 >
-> "Staff should sign in with the company directory, not shared passwords. Leaving the company must mean losing access everywhere."
+> "The shop is HTTP only, and its passwords are in Git."
 >
-> **Done when:** an LDAP user signs in to an app through Keycloak with OpenID Connect, with their groups (Exercises 1-4).
+> **Done when:** the shop serves HTTPS with a certificate that renews itself, and its password comes from a secret manager (Exercises 1-4).
 
-**Time:** about 2 hours.
+**Time:** about 2 hours (kind: 1 h 20 min; OKE: 40 min).
 
 Key terms: [GLOSSARY.md#m14](../GLOSSARY.md#m14)
 
-**You need:** the kind cluster. Behind? `lab start m14`. OpenLDAP and Keycloak are installed here and removed in the clean-up.
+**You need:** the baseline (kind cluster, `localhost/web:1.0` in kind; on OKE your namespace `student$NN` and your OCI CLI from M2). Behind? `lab start m14`.
+
+> Exercises 1 to 3 and the break-fix are tested on kind. Exercise 4 (OCI Vault on OKE) was tested on 6 Dec 2026 on a student seat with the class cluster's ESO and IAM policy.
 
 ## Before you start
 
 ```bash
 lab status
 lab images m14                      # load this module's pre-pulled images into kind (1-3 min)
-ls ~/lab/charts/openldap-stack-ha-*.tgz ~/lab/charts/keycloakx-*.tgz
+ls ~/lab/charts/cert-manager-*.tgz ~/lab/charts/external-secrets-*.tgz
 cp -r ~/lab/course/m14 ~/lab/work/ && cd ~/lab/work/m14
-kubectl create namespace identity
-kubectl config set-context --current --namespace=identity
 ```
 
-**Who does what.** **LDAP** is a directory: it stores people, groups and passwords, and answers "is this password right?" and "who is in this group?". **Keycloak** is an identity provider: it shows the login page, checks the password (here, against LDAP), and issues signed **tokens** that apps trust. **OpenID Connect (OIDC)** is the protocol between app, browser and Keycloak. Apps never see a password; they see a token, and check its signature.
+> **Your track in this module:** Exercise 1: your track · Exercise 2: your track · Exercise 3: your track · Exercise 4: **OKE** · Break-fix challenge: your track.
 
-> **Your track in this module:** Exercise 1: **kind** · Exercise 2: **kind** · Exercise 3: **kind** · Exercise 4: **kind** · Break-fix challenge: **kind**.
-> OKE track: this whole module runs on kind: `kubectl config use-context kind-lab` now, and back with `kubectl config use-context oke` at the end. Your prompt shows the context.
+## Exercise 1: cert-manager and a lab CA (4.1)
 
-## Exercise 1: A directory with OpenLDAP
+**Where:** your track (kind or OKE)
 
-**Where:** kind, whatever your track
+*In the story:* the audit says "HTTP only". First the shop needs a certificate authority it trusts.
 
-*In the story:* HR keeps the staff list. Put it in a directory the platform can read.
+> **On OKE:** cert-manager is an OKE add-on: skip the `helm install`. A ClusterIssuer is cluster-wide, so make the same two issuers as namespaced **Issuers** in your namespace:
+>
+> ```bash
+> oke-yaml 01-issuers.yaml | yq '(select(.kind=="ClusterIssuer").kind) = "Issuer" | (select(.kind=="Certificate").spec.issuerRef.kind) = "Issuer"' | kubectl apply -f -
+> kubectl wait --for=condition=Ready certificate/lab-root-ca --timeout=60s
+> kubectl get secret lab-root-ca -o jsonpath='{.data.tls\.crt}' | base64 -d > lab-root-ca.crt
+> ```
+>
+> An Issuer reads its CA Secret from its own namespace, so `lab-root-ca` lives in yours. Each team gets its own CA this way; a platform team would offer one ClusterIssuer to all.
 
 **1.1 Install.**
 
 ```bash
-kubectl create secret generic ldap-admin \
-  --from-literal=LDAP_ADMIN_PASSWORD="$(openssl rand -hex 10)" \
-  --from-literal=LDAP_CONFIG_ADMIN_PASSWORD="$(openssl rand -hex 10)"
-cat openldap-values.yaml
-helm install openldap ~/lab/charts/openldap-stack-ha-*.tgz -f openldap-values.yaml --wait
-kubectl get pods,svc -l release=openldap
+helm install cert-manager ~/lab/charts/cert-manager-*.tgz -n cert-manager --create-namespace \
+  --set crds.enabled=true --wait
+kubectl -n cert-manager get deploy
+kubectl get crd | grep cert-manager.io
 ```
 
-**Expected** (about 40 seconds):
+**Expected** (about 10 seconds):
 
 ```
-NAME             READY   STATUS    RESTARTS   AGE
-pod/openldap-0   1/1     Running   0          41s
-NAME                        TYPE        CLUSTER-IP      EXTERNAL-IP   PORT(S)           AGE
-service/openldap            ClusterIP   10.96.135.197   <none>        389/TCP,636/TCP   41s
-service/openldap-headless   ClusterIP   None            <none>        389/TCP,636/TCP   41s
+NAME                      READY   UP-TO-DATE   AVAILABLE   AGE
+cert-manager              1/1     1            1           11s
+cert-manager-cainjector   1/1     1            1           11s
+cert-manager-webhook      1/1     1            1           11s
+certificaterequests.cert-manager.io   …
+certificates.cert-manager.io          …
+challenges.acme.cert-manager.io       …
+clusterissuers.cert-manager.io        …
+issuers.cert-manager.io               …
+orders.acme.cert-manager.io           …
 ```
 
-One Pod and a Service on 389 (LDAP) and 636 (LDAPS). The values turn replication and the extra tools off (the chart's defaults, 3 replicas and a password self-service app, are sized for production) and replace the chart's demo entries with just the root `dc=shop,dc=lab`, so the directory starts empty.
+Three Deployments: `cert-manager` (the controller that issues and renews), `cert-manager-webhook` (validates your objects) and `cert-manager-cainjector` (injects CA bundles into webhooks and APIServices). Six CRDs; `orders` and `challenges` are for ACME (Let's Encrypt).
 
-**1.2 Load people and groups.**
+**1.2 Bootstrap a CA.**
 
 ```bash
-LDAP_PW=$(kubectl get secret ldap-admin -o jsonpath='{.data.LDAP_ADMIN_PASSWORD}' | base64 -d)
-kubectl port-forward svc/openldap 1389:389 >/dev/null & sleep 2
-ldapadd -x -H ldap://127.0.0.1:1389 -D cn=admin,dc=shop,dc=lab -w "$LDAP_PW" -f users.ldif
-for u in alice bob carol; do ldappasswd -x -H ldap://127.0.0.1:1389 -D cn=admin,dc=shop,dc=lab -w "$LDAP_PW" -s "Shop-$u-2026" uid=$u,ou=people,dc=shop,dc=lab; done
-ldapsearch -x -H ldap://127.0.0.1:1389 -D cn=admin,dc=shop,dc=lab -w "$LDAP_PW" -b dc=shop,dc=lab '(objectClass=groupOfNames)' cn member
-ldapwhoami -x -H ldap://127.0.0.1:1389 -D uid=bob,ou=people,dc=shop,dc=lab -w Shop-bob-2026
+cat 01-issuers.yaml
+kubectl apply -f 01-issuers.yaml
+kubectl -n cert-manager wait --for=condition=Ready certificate/lab-root-ca --timeout=60s
+kubectl get clusterissuer
+kubectl -n cert-manager get secret lab-root-ca -o jsonpath='{.data.tls\.crt}' | base64 -d > lab-root-ca.crt
+openssl x509 -in lab-root-ca.crt -noout -subject -issuer -ext basicConstraints
 ```
 
 **Expected:**
 
 ```
-adding new entry "ou=people,dc=shop,dc=lab"
-adding new entry "ou=groups,dc=shop,dc=lab"
-adding new entry "uid=alice,ou=people,dc=shop,dc=lab"
-adding new entry "uid=bob,ou=people,dc=shop,dc=lab"
-adding new entry "uid=carol,ou=people,dc=shop,dc=lab"
-adding new entry "cn=shop-admins,ou=groups,dc=shop,dc=lab"
-adding new entry "cn=shop-staff,ou=groups,dc=shop,dc=lab"
-dn: cn=shop-admins,ou=groups,dc=shop,dc=lab
-cn: shop-admins
-member: uid=alice,ou=people,dc=shop,dc=lab
-dn: cn=shop-staff,ou=groups,dc=shop,dc=lab
-cn: shop-staff
-member: uid=alice,ou=people,dc=shop,dc=lab
-member: uid=carol,ou=people,dc=shop,dc=lab
-...
-dn:uid=bob,ou=people,dc=shop,dc=lab
+NAME         READY   AGE
+lab-ca       True    0s
+selfsigned   True    0s
+subject=CN=K8s PE Lab Root CA
+issuer=CN=K8s PE Lab Root CA
+X509v3 Basic Constraints: critical
+    CA:TRUE
 ```
 
-Seven entries, the two groups with their members, and Bob's password works for a **bind**, which is how anything checks an LDAP password.
+Subject and issuer are the same: the root signed itself, and `CA:TRUE` lets it sign others. From now on `lab-ca` signs certificates for anything in the cluster.
 
-## Exercise 2: Keycloak as the identity provider (4.4)
+**Issuers you'd use for real:** `ACME` (Let's Encrypt, with HTTP-01 or DNS-01 challenges) for public names; a company CA, Vault PKI or **OCI Certificates** for internal names. Only the `issuerRef` changes; Certificates look the same.
 
-**Where:** kind, whatever your track
+## Exercise 2: HTTPS for the web tier, renewed automatically (4.1)
 
-*In the story:* one place where staff sign in, for every app the platform runs.
+**Where:** your track (kind or OKE)
 
-**2.1 Install.**
+*In the story:* HTTPS for the storefront, renewed automatically, so it never expires on a Saturday night.
+
+> **On OKE:**
+> ```bash
+> oke-yaml 02-web-tls.yaml | yq '(select(.kind=="Certificate").spec.issuerRef.kind) = "Issuer"' | kubectl apply -f -
+> kubectl rollout status deploy/tls-proxy
+> kubectl port-forward svc/tls-proxy 8443:443 &
+> ```
+>
+> Write `8443` wherever this exercise says `30443` (`--resolve shop.lab:8443:127.0.0.1 https://shop.lab:8443/...`, `-connect 127.0.0.1:8443`). Stop the port-forward with `kill %1` at the end.
+
+**2.1 Request and use a certificate.**
 
 ```bash
-kubectl create secret generic kc-admin --from-literal=password="$(openssl rand -hex 10)"
-cat keycloak-values.yaml
-helm install keycloak ~/lab/charts/keycloakx-*.tgz -f keycloak-values.yaml
-kubectl rollout status statefulset/keycloak-keycloakx --timeout=300s
-curl -s localhost:30091/realms/master/.well-known/openid-configuration | jq '{issuer, authorization_endpoint, token_endpoint, jwks_uri}'
-```
-
-**Expected** (Keycloak is Ready in 30 to 60 seconds; the first time, a startup probe may fail once while it boots):
-
-```
-statefulset rolling update complete 1 pods at revision keycloak-keycloakx-…
-{
-  "issuer": "http://localhost:30091/realms/master",
-  "authorization_endpoint": "http://localhost:30091/realms/master/protocol/openid-connect/auth",
-  "token_endpoint": "http://localhost:30091/realms/master/protocol/openid-connect/token",
-  "jwks_uri": "http://localhost:30091/realms/master/protocol/openid-connect/certs"
-}
-```
-
-The discovery document lists the endpoints every OIDC client uses. `start-dev` means an embedded database and plain HTTP: fine for a lab, never for production (there: a real database, TLS, and `start --optimized`).
-
-Open **http://localhost:30091** in Chrome on the desktop and sign in as `admin` with `kubectl get secret kc-admin -o jsonpath='{.data.password}' | base64 -d`. Keep the console open: everything you create below appears there.
-
-**2.2 A realm and a client, with the admin CLI.**
-
-```bash
-KC="kubectl exec -i keycloak-keycloakx-0 -- /opt/keycloak/bin/kcadm.sh"
-$KC config credentials --server http://localhost:8080 --realm master --user admin \
-  --password "$(kubectl get secret kc-admin -o jsonpath='{.data.password}' | base64 -d)"
-$KC create realms -s realm=shop -s enabled=true
-CID=$($KC create clients -r shop -i -s clientId=shop-web -s publicClient=false \
-  -s standardFlowEnabled=true -s directAccessGrantsEnabled=true \
-  -s 'redirectUris=["http://localhost:8090/callback"]' \
-  -s 'attributes={"post.logout.redirect.uris":"http://localhost:8090/"}')
-echo "client id: $CID"
-$KC create clients/$CID/protocol-mappers/models -r shop -s name=groups -s protocol=openid-connect \
-  -s protocolMapper=oidc-group-membership-mapper \
-  -s 'config={"claim.name":"groups","full.path":"false","id.token.claim":"true","access.token.claim":"true","userinfo.token.claim":"true"}'
-CLIENT_SECRET=$($KC get clients/$CID/client-secret -r shop | jq -r .value)
-echo "secret is ${#CLIENT_SECRET} characters"
+kubectl apply -f 02-web-tls.yaml
+kubectl wait --for=condition=Ready certificate/shop-tls --timeout=60s
+kubectl get certificate,certificaterequest
+kubectl get secret shop-tls -o jsonpath='{.type}{"\n"}'
+kubectl rollout status deploy/web && kubectl rollout status deploy/tls-proxy
+curl -s --cacert lab-root-ca.crt --resolve shop.lab:30443:127.0.0.1 https://shop.lab:30443/api/info | jq -r .title
+curl -s -o /dev/null -w '%{http_code}\n' --resolve shop.lab:30443:127.0.0.1 https://shop.lab:30443/ ; echo "exit $?"
 ```
 
 **Expected:**
 
 ```
-Logging into http://localhost:8080 as user admin of realm master
-Created new realm with id 'shop'
-client id: 9823cb9a-e402-4328-8b42-53c79314a3c6
-Created new model with id 'fbb07188-…'
-secret is 86 characters
+NAME                                   READY   SECRET     AGE
+certificate.cert-manager.io/shop-tls   True    shop-tls   0s
+NAME                                            APPROVED   DENIED   READY   ISSUER   REQUESTER                                         AGE
+certificaterequest.cert-manager.io/shop-tls-1   True                True    lab-ca   system:serviceaccount:cert-manager:cert-manager   0s
+kubernetes.io/tls
+deployment "web" successfully rolled out
+deployment "tls-proxy" successfully rolled out
+M14 behind TLS
+000
+exit 60
 ```
 
-Realm `shop` and client `shop-web` appear in the console (Keycloak 26 makes 86-character client secrets). A **realm** is a separate user space with its own login page and signing keys (one per application domain or tenant); a **client** is an application allowed to ask for tokens, with its allowed redirect URIs. The group mapper puts group names into tokens as a `groups` claim.
+The certificate is issued within a second. The Secret has type `kubernetes.io/tls` (`tls.crt`, `tls.key`, `ca.crt`). With `--cacert`, curl trusts the chain and prints the title; without it, curl refuses (`000`, exit code 60: unknown issuer). That's exactly what browsers do with an unknown CA.
 
-**2.3 Connect Keycloak to LDAP (user federation).**
+**2.2 Look at what was issued.**
 
 ```bash
-LID=$($KC create components -r shop -i -s name=shop-ldap -s providerId=ldap \
-  -s providerType=org.keycloak.storage.UserStorageProvider \
-  -s 'config.vendor=["other"]' -s 'config.editMode=["READ_ONLY"]' -s 'config.enabled=["true"]' \
-  -s 'config.connectionUrl=["ldap://openldap.identity.svc.cluster.local:389"]' \
-  -s 'config.authType=["simple"]' -s 'config.bindDn=["cn=admin,dc=shop,dc=lab"]' \
-  -s "config.bindCredential=[\"$LDAP_PW\"]" \
-  -s 'config.usersDn=["ou=people,dc=shop,dc=lab"]' -s 'config.userObjectClasses=["inetOrgPerson"]' \
-  -s 'config.usernameLDAPAttribute=["uid"]' -s 'config.rdnLDAPAttribute=["uid"]' -s 'config.uuidLDAPAttribute=["entryUUID"]')
-$KC create components -r shop -s name=groups -s providerId=group-ldap-mapper \
-  -s providerType=org.keycloak.storage.ldap.mappers.LDAPStorageMapper -s parentId=$LID \
-  -s 'config."groups.dn"=["ou=groups,dc=shop,dc=lab"]' -s 'config."group.name.ldap.attribute"=["cn"]' \
-  -s 'config."group.object.classes"=["groupOfNames"]' -s 'config."membership.ldap.attribute"=["member"]' \
-  -s 'config."membership.attribute.type"=["DN"]' -s 'config.mode=["READ_ONLY"]'
-$KC create user-storage/$LID/sync?action=triggerFullSync -r shop -o
-$KC get users -r shop --fields username,email | jq -c '.[]'
-$KC get groups -r shop --fields name | jq -c '.[]'
+echo | openssl s_client -connect 127.0.0.1:30443 -servername shop.lab 2>/dev/null | openssl x509 -noout -subject -issuer -ext subjectAltName -dates
+kubectl get certificate shop-tls -o jsonpath='{.status.notAfter}{"  renew at "}{.status.renewalTime}{"\n"}'
 ```
 
 **Expected:**
 
 ```
-{
-  "ignored" : false,
-  "added" : 0,
-  "updated" : 3,
-  "removed" : 0,
-  "failed" : 0,
-  "status" : "0 imported users, 3 updated users"
-}
-{"username":"alice","email":"alice@shop.lab"}
-{"username":"bob","email":"bob@shop.lab"}
-{"username":"carol","email":"carol@shop.lab"}
-{"name":"shop-admins"}
-{"name":"shop-staff"}
+subject=
+issuer=CN=K8s PE Lab Root CA
+X509v3 Subject Alternative Name: critical
+    DNS:shop.lab, DNS:www.shop.lab
+notBefore=Dec  3 23:52:26 2026 GMT
+notAfter=Dec  4 23:52:26 2026 GMT
+2026-12-04T23:52:26Z  renew at 2026-12-04T15:52:26Z
 ```
 
-`updated 3`, not `added`: creating the provider already imported the users, and the full sync found them unchanged. Keycloak lists alice, bob and carol (read-only, from LDAP) and the groups `shop-admins` and `shop-staff`. Passwords stay in LDAP: at each login, Keycloak binds to LDAP as the user, exactly as `ldapwhoami` did.
+An empty subject and two SANs: browsers ignore the CN, only SANs count. Valid 24 hours; renewal is scheduled 16 hours after issue (`renewBefore: 8h`).
 
-**Why it matters:** this is how most companies connect cloud-native apps to an existing directory (Active Directory is LDAP too): the apps speak OIDC, Keycloak speaks LDAP, nobody migrates passwords.
-
-## Exercise 3: Read a token (4.4)
-
-**Where:** kind, whatever your track
-
-*In the story:* look inside what a sign-in hands an app, so you can tell the auditors exactly what an app learns about a person.
+**2.3 Force a renewal.**
 
 ```bash
-TOKEN=$(curl -s -X POST localhost:30091/realms/shop/protocol/openid-connect/token \
-  -d grant_type=password -d client_id=shop-web -d "client_secret=$CLIENT_SECRET" \
-  -d username=alice -d password=Shop-alice-2026 -d scope=openid | jq -r .access_token)
-echo "$TOKEN" | cut -d. -f1 | base64 -d 2>/dev/null | jq .
-echo "$TOKEN" | cut -d. -f2 | tr '_-' '/+' | base64 -d 2>/dev/null | jq '{iss, sub, aud, azp, exp: (.exp|todate), preferred_username, email, groups}'
-curl -s localhost:30091/realms/shop/protocol/openid-connect/certs | jq '.keys[] | {kid, alg, use}'
+SERIAL1=$(kubectl get secret shop-tls -o jsonpath='{.data.tls\.crt}' | base64 -d | openssl x509 -noout -serial)
+kubectl patch certificate shop-tls --type merge -p '{"spec":{"renewBefore":"23h59m"}}'
+kubectl wait --for=jsonpath='{.status.revision}'=2 certificate/shop-tls --timeout=90s
+kubectl patch certificate shop-tls --type merge -p '{"spec":{"renewBefore":"8h"}}'
+kubectl get certificaterequest
+SERIAL2=$(kubectl get secret shop-tls -o jsonpath='{.data.tls\.crt}' | base64 -d | openssl x509 -noout -serial)
+echo "$SERIAL1 -> $SERIAL2"
+echo | openssl s_client -connect 127.0.0.1:30443 -servername shop.lab 2>/dev/null | openssl x509 -noout -serial
+kubectl rollout restart deploy/tls-proxy && kubectl rollout status deploy/tls-proxy
+echo | openssl s_client -connect 127.0.0.1:30443 -servername shop.lab 2>/dev/null | openssl x509 -noout -serial
+```
+
+`renewBefore: 23h59m` on a 24-hour certificate means "renew one minute after issue". The `wait` returns as soon as revision 2 is issued (at once if the certificate is already older than a minute), and restoring `8h` straight away stops it from renewing again every minute.
+
+**Expected:**
+
+```
+certificate.cert-manager.io/shop-tls condition met
+NAME         APPROVED   DENIED   READY   ISSUER   ...
+shop-tls-2   True                True    lab-ca   ...
+serial=4988D0F1D3E62EFDB248FB03209028FC297E05AC -> serial=7968EDFCA0C32C928AB45FE6E12D4E4D9260D735
+serial=4988D0F1D3E62EFDB248FB03209028FC297E05AC
+deployment "tls-proxy" successfully rolled out
+serial=7968EDFCA0C32C928AB45FE6E12D4E4D9260D735
+```
+
+Request `shop-tls-2` (cert-manager keeps only the latest request by default), a new serial and a new key (`rotationPolicy: Always`). The Secret changed at once, but nginx read the files at start: it served the **old** serial until the restart. Ingress and Gateway controllers (M9, M16) watch the Secret and reload by themselves.
+
+## Exercise 3: External Secrets on kind (4.2)
+
+**Where:** your track (kind or OKE)
+
+*In the story:* "passwords in Git". The shop's Redis password comes from a secret manager instead, and rotates without a redeploy.
+
+> **On OKE:** External Secrets Operator is installed on OKE once for the class: skip the `helm install`. You can't create the `vault-sim` namespace, so your own namespace plays the secret manager: create `shop-redis` without `-n vault-sim`, then
+>
+> ```bash
+> oke-yaml 03-eso-local.yaml | yq '(select(.kind=="SecretStore").spec.provider.kubernetes.remoteNamespace) = "student" + strenv(NN)' | kubectl apply -f -
+> ```
+>
+> Drop `-n vault-sim` from the rotation command too. The sync and the rotation behave the same; only the "far away" store is nearer. Exercise 4 is the real thing.
+
+**Why?** In M2, `redis-auth` was created by hand and lived only in the cluster; in Git it would be base64, which is not encryption. The pattern teams use: the password lives in a **secret manager** (OCI Vault, HashiCorp Vault, AWS/Azure/GCP); **External Secrets Operator (ESO)** reads it and creates the Kubernetes Secret, and keeps it in sync. Git holds only a pointer.
+
+**3.1 Install ESO.**
+
+```bash
+helm install external-secrets ~/lab/charts/external-secrets-*.tgz -n external-secrets --create-namespace --wait
+kubectl -n external-secrets get deploy
+kubectl get crd | grep -E 'externalsecrets|secretstores'
+```
+
+**Expected** (about 30 seconds): three Deployments `external-secrets`, `external-secrets-cert-controller` and `external-secrets-webhook`, all `1/1`, and the CRDs `clusterexternalsecrets`, `clustersecretstores`, `externalsecrets` and `secretstores` (`external-secrets.io`).
+
+**3.2 A simulated secret manager.** The namespace `vault-sim` plays the role of the vault; ESO reads it with the Kubernetes provider. With OCI Vault (Exercise 4) only the `SecretStore` changes.
+
+```bash
+kubectl create ns vault-sim
+kubectl -n vault-sim create secret generic shop-redis --save-config --from-literal=password="$(openssl rand -hex 12)"
+kubectl apply -f 03-eso-local.yaml
+sleep 5
+kubectl get secretstore vault-sim
+kubectl get externalsecret redis-auth
+kubectl get secret redis-auth -o jsonpath='{.data.REDIS_PASSWORD}' | base64 -d; echo
+kubectl get secret redis-auth -o jsonpath='{.metadata.ownerReferences[0].kind}{"\n"}'
 ```
 
 **Expected:**
 
 ```
-{ "alg": "RS256", "typ": "JWT", "kid": "xik9MKbzvvYRP5JL18sRu7qvoQNd9vQrcAcoKdXv4hw" }
-{
-  "iss": "http://localhost:30091/realms/shop",
-  "sub": "ba34697d-7d20-4a08-a5b7-d71b118021ee",
-  "aud": "account",
-  "azp": "shop-web",
-  "exp": "2026-12-04T00:15:37Z",
-  "preferred_username": "alice",
-  "email": "alice@shop.lab",
-  "groups": [ "shop-admins", "shop-staff" ]
-}
-{ "kid": "xik9MKbzvvYRP5JL18sRu7qvoQNd9vQrcAcoKdXv4hw", "alg": "RS256", "use": "sig" }
-{ "kid": "-4MH3Kiv5H7wOCz61dt3Ykw-O_xxn3yPnOYeVW03inM", "alg": "RSA-OAEP", "use": "enc" }
+NAME        AGE   STATUS   CAPABILITIES   READY
+vault-sim   6s    Valid    ReadWrite      True
+NAME         STORETYPE     STORE       REFRESH INTERVAL   STATUS         READY   LAST SYNC
+redis-auth   SecretStore   vault-sim   15s                SecretSynced   True    6s
+e6f1…                     (the same 24 characters as vault-sim/shop-redis)
+ExternalSecret
 ```
 
-(jq prints the header and arrays over several lines.) The header names the signing algorithm and a `kid` that matches the realm's signing key at `/certs`. The payload holds the issuer, Alice's username, email and groups, and an expiry 5 minutes away. `azp` (authorized party) is the client that asked; this access token's `aud` is Keycloak's own `account` service, while the **ID token** the app gets in Exercise 4 has `aud shop-web`. Anyone can read a token; only Keycloak's private key can **sign** one, and apps check the signature with the public key from `/certs`.
+`redis-auth` holds the value from the "vault" and is owned by the ExternalSecret.
 
-The `password` grant is used here only to look at a token from the terminal: real apps never handle the user's password (it's deprecated in OAuth 2.1). They use the **authorization code** flow, next.
-
-## Exercise 4: Sign in to an app with OIDC (4.4)
-
-**Where:** kind, whatever your track
-
-*In the story:* the first app to use company sign-in instead of shared passwords.
+**3.3 Rotate at the source.**
 
 ```bash
-cat oidc-app/app.py | head -30
-podman build -t localhost/oidc-app:1.0 oidc-app/
-podman rm -f oidc-app 2>/dev/null
-podman run -d --name oidc-app --network host \
-  -e OIDC_ISSUER=http://localhost:30091/realms/shop -e OIDC_CLIENT_ID=shop-web \
-  -e OIDC_CLIENT_SECRET="$CLIENT_SECRET" -e SESSION_SECRET="$(openssl rand -hex 16)" \
-  localhost/oidc-app:1.0
-sleep 3; curl -s localhost:8090/
+kubectl -n vault-sim create secret generic shop-redis --from-literal=password=rotated-$(date +%s) --dry-run=client -o yaml | kubectl apply -f -
+sleep 20; kubectl get secret redis-auth -o jsonpath='{.data.REDIS_PASSWORD}' | base64 -d; echo
+kubectl delete secret redis-auth; sleep 20; kubectl get secret redis-auth
 ```
 
-**Expected:** the build takes 10 seconds to 2 minutes (pip, depending on the cache). The app answers with a "Sign in with Keycloak" link. It runs on the VM, not in kind, so that the browser and the app reach Keycloak at the **same** address: the issuer in the token must be exactly the issuer the app was told.
+**Expected:** `rotated-<number>` (it arrived after 12 seconds, within the 15 s `refreshInterval`), then `secret "redis-auth" deleted` and the Secret listed again: ESO recreated it within a second (after the `sleep` its age shows about 20 s). Remember M2 6.5: Pods that read the password from env still need a restart. Tools like Reloader, or Argo CD (Day 5), automate that.
 
-In Chrome on the desktop open **http://localhost:8090**, choose **Sign in with Keycloak**, and log in as **bob** (`Shop-bob-2026`), then sign out and log in as **alice**.
+## Exercise 4: OCI Vault with workload identity on OKE (4.2)
 
-**Expected:** Keycloak's login page for realm `shop`; after login the app shows the ID token's claims. For Bob:
+**Where:** OKE, whatever your track
 
-```
-Hello Bob Buyer
-aud            shop-web
-azp            shop-web
-email          bob@shop.lab
-iss            http://localhost:30091/realms/shop
-nonce          JvPDZA4hSIOoBieroHFo
-preferred_username   bob
-typ            ID
-...
-```
+*In the story:* the real secret manager: OCI Vault, read by the Pod's own identity, with no key anywhere in the cluster.
 
-No `groups` line for Bob; Alice's page adds `groups ['shop-admins', 'shop-staff']`. The address bar shows the dance: `/login` → Keycloak `…/auth?…&code_challenge=…` → `/callback?state=…&code=…` → `/`.
+The instructor has installed ESO on the OKE cluster, created a ServiceAccount `eso-reader` in your namespace, and added an IAM policy that lets **that ServiceAccount, in that namespace, in this cluster** read secrets in your seat compartment. No API key goes into the cluster.
+
+**4.1 Create a vault, a key and a secret in your compartment** (Console alternative: **Identity & Security > Vault**, region India South (Hyderabad), your compartment).
 
 ```bash
-podman logs oidc-app | tail -6
+export OCI_CLI_REGION=ap-hyderabad-1
+COMP=<your seat compartment OCID from the slip>
+VAULT=$(oci kms management vault create --compartment-id $COMP --display-name student$NN-vault --vault-type DEFAULT \
+  --wait-for-state ACTIVE --query 'data.id' --raw-output)
+MGMT=$(oci kms management vault get --vault-id $VAULT --query 'data."management-endpoint"' --raw-output)
+KEY=$(oci kms management key create --compartment-id $COMP --display-name student$NN-key --endpoint $MGMT \
+  --key-shape '{"algorithm":"AES","length":32}' --protection-mode SOFTWARE --wait-for-state ENABLED --query 'data.id' --raw-output)
+oci vault secret create-base64 --compartment-id $COMP --vault-id $VAULT --key-id $KEY \
+  --secret-name student$NN-api-key --secret-content-content "$(printf 'v1-%s' $(openssl rand -hex 8) | base64)" \
+  --wait-for-state ACTIVE --query 'data.{name:"secret-name",state:"lifecycle-state"}'
 ```
 
-**Expected:** `GET /login … 302 Found`, `GET /callback?state=…&session_state=…&iss=…&code=… 307 Temporary Redirect`, `GET / … 200 OK`.
+**Expected:** the vault takes about 70 seconds to become ACTIVE, the key and the secret about 15-20 seconds each; the secret shows `"state": "ACTIVE"`. A `DEFAULT` vault with a `SOFTWARE` key is the low-cost option for a lab; production keys are usually `HSM`.
 
-(Keycloak marks its cookies `Secure` even over plain HTTP. Chrome treats `http://localhost` as a secure origin, so this works in the lab; from any other host name, the login would fail with `Restart login cookie not found`.)
+**4.2 Point ESO at it.**
 
-**What happened in those redirects:** the app sent the browser to Keycloak with a **state** (against forged callbacks) and a **PKCE code challenge** (so a stolen code is useless). Keycloak authenticated the user against LDAP and sent the browser back with a one-time **code**. The app exchanged the code, plus its client secret and the PKCE verifier, for tokens over a back channel, and checked the ID token's signature, issuer, audience and expiry before trusting a single claim.
+```bash
+kubectl --context oke get sa eso-reader
+sed -e "s#<VAULT_OCID>#$VAULT#" -e "s#<SECRET_NAME>#student$NN-api-key#" oke/secretstore.yaml > oke/secretstore.mine.yaml
+kubectl --context oke apply -f oke/secretstore.mine.yaml
+kubectl --context oke get secretstore,externalsecret
+kubectl --context oke get secret app-config -o jsonpath='{.data.API_KEY}' | base64 -d; echo
+```
 
-**Where this goes next:** M15 puts the same Keycloak in front of APIs (APISIX validates tokens, so services don't have to), and M19 signs into Argo CD with it. On OKE, OCI IAM Identity Domains play Keycloak's role, and Kubernetes itself can accept OIDC tokens for `kubectl` (structured authentication configuration). On OKE this is configured per cluster and needs an **Enhanced** cluster; it isn't on by default.
+**Expected:** the ExternalSecret reaches `SecretSynced` / READY `True` within about 10 seconds, and the Secret holds `v1-…`. The SecretStore shows READY `True` with STATUS `ValidationUnknown`: the OCI provider doesn't test credentials up front when it uses workload identity. One or two `UpdateFailed ... could not get secret data from provider` warnings before `secret created` are normal while the first token is exchanged. The ESO Pod presented a token for `system:serviceaccount:student$NN:eso-reader`; OKE exchanged it for an OCI principal of type `workload`, and the policy `read secret-family … where request.principal.service_account = 'eso-reader'` allowed it. Workload identity needs an **Enhanced** OKE cluster (the class cluster is one); on a Basic cluster this token exchange isn't available.
+
+**4.3 Rotate in OCI Vault.**
+
+```bash
+SID=$(oci vault secret list --compartment-id $COMP --name student$NN-api-key --all --query 'data[0].id' --raw-output)
+oci vault secret update-base64 --secret-id $SID --secret-content-content "$(printf 'v2-%s' $(openssl rand -hex 8) | base64)" --query 'data."current-version-number"'
+sleep 40; kubectl --context oke get secret app-config -o jsonpath='{.data.API_KEY}' | base64 -d; echo
+```
+
+**Expected:** version `2`, and within the 30 s refresh (about 10-15 s in practice) the Kubernetes Secret holds `v2-…`. Vault keeps every version; ESO can pin one (`remoteRef.version`) for controlled rollouts.
+
+**4.4 Clean up OKE.**
+
+```bash
+kubectl --context oke delete -f oke/secretstore.mine.yaml
+oci vault secret schedule-secret-deletion --secret-id $SID --time-of-deletion $(date -u -d '+2 days' +%Y-%m-%dT%H:%M:%SZ)
+oci kms management vault schedule-deletion --vault-id $VAULT --time-of-deletion $(date -u -d '+7 days' +%Y-%m-%dT%H:%M:%SZ)
+kubectl config use-context kind-lab
+```
+
+**Expected:** both deletions answer with the scheduled time and state `SCHEDULING_DELETION` (then `PENDING_DELETION`); the key goes with the vault. A secret's deletion date must be 1-30 days ahead and a vault's 7-30 days; exactly `+1 day` can be rejected with `ScheduledTimeOfDeletion is in invalid range` because a second has passed by the time OCI checks it, hence `+2 days`.
+
+OCI never deletes vaults or secrets immediately: deletion is scheduled (7 days minimum for vaults) so a mistake can be undone.
 
 ## Break-fix challenge
 
-**Where:** kind, whatever your track
+**Where:** your track (kind or OKE)
 
-*In the story:* after a change, nobody from the directory can sign in.
+*In the story:* after a rotation, the shop's Secret stops updating, and nobody notices until it matters.
+
+> **On OKE:** drop `-n vault-sim` from the setup line.
 
 ```bash
-$KC update clients/$CID -r shop -s 'redirectUris=["http://localhost:8091/callback"]'
+kubectl patch externalsecret redis-auth --type json -p '[{"op":"replace","path":"/spec/data/0/remoteRef/key","value":"shop-redis-prod"}]'
+kubectl -n vault-sim create secret generic shop-redis --from-literal=password=after-break --dry-run=client -o yaml | kubectl apply -f -
+sleep 20; kubectl get secret redis-auth -o jsonpath='{.data.REDIS_PASSWORD}' | base64 -d; echo
 ```
 
-Signing in to http://localhost:8090 now fails on Keycloak's page. Read the message, find the cause in the client's settings (console or `$KC get clients/$CID -r shop --fields redirectUris`), and fix it.
+The rotated password never arrives. Find out why with `kubectl get externalsecret` and `kubectl describe externalsecret redis-auth`, then fix it.
 
 <details><summary>Hint, then the fix</summary>
 
-Keycloak shows `Invalid parameter: redirect_uri`. The app asks to come back to `http://localhost:8090/callback`, which is no longer in the client's allowed list. Keycloak refuses to send a code anywhere that isn't registered: that is what stops an attacker from redirecting codes to their own site. Fix: `$KC update clients/$CID -r shop -s 'redirectUris=["http://localhost:8090/callback"]'`. Never use a wildcard `*` redirect in production.
+`kubectl get externalsecret` shows `SecretSyncedError`, `READY False`. `describe` only says `UpdateFailed … could not get secret data from provider`; the reason is in the controller's log: `kubectl -n external-secrets logs deploy/external-secrets | grep shop-redis-prod` shows `error processing spec.data[0] (key: shop-redis-prod), err: Secret does not exist`. The Kubernetes Secret keeps its **last good value**: ESO never deletes or blanks a Secret because the source is unreachable, which keeps apps running but hides the failure, so monitor the `Ready` condition. Fix: `kubectl apply -f 03-eso-local.yaml`; `after-break` arrives at once, because the change triggers a sync.
 
 </details>
 
-**Close the ticket (KG-114):** show HR and IT a staff member from the directory signing in to the app through Keycloak (Exercise 4), and the token's claims that tell the app who they are (Exercise 3).
+**Close the ticket (KG-114):** answer both findings: the shop on HTTPS with a certificate that renewed itself (Exercise 2), and the Redis password that reached the cluster from OCI Vault and rotated without a redeploy (Exercises 3 and 4).
 
 ## Clean-up
 
+cert-manager and ESO are heavy components on kind: remove them.
+
 ```bash
-podman rm -f oidc-app; podman rmi localhost/oidc-app:1.0
-kill %1 2>/dev/null
-helm uninstall keycloak openldap --wait
-kubectl config set-context --current --namespace=default
-kubectl delete namespace identity
+kubectl delete -f 03-eso-local.yaml -f 02-web-tls.yaml --ignore-not-found
+kubectl delete ns vault-sim --ignore-not-found
+kubectl delete -f 01-issuers.yaml --ignore-not-found
+helm uninstall external-secrets -n external-secrets --wait; kubectl delete ns external-secrets
+helm uninstall cert-manager -n cert-manager --wait; kubectl delete ns cert-manager
+kubectl get crd -o name | grep -E 'cert-manager.io|external-secrets.io' | xargs -r kubectl delete
+rm -f lab-root-ca.crt
+kubectl get crd | grep -cE 'cert-manager|external-secrets'
 ```
 
-**Expected** (a few seconds): the namespace and everything in it (Secrets, PVCs if any) are gone, and your context is back on `default`.
+> **On OKE:** in context `oke`: `oke-yaml 02-web-tls.yaml | kubectl delete --ignore-not-found -f -`, then `kubectl delete externalsecret redis-auth; kubectl delete secretstore vault-sim; kubectl delete rolebinding eso-reader; kubectl delete role secret-reader`, `kubectl delete issuer selfsigned lab-ca; kubectl delete certificate lab-root-ca` and `kubectl delete secret lab-root-ca shop-redis redis-auth --ignore-not-found`. Keep the ServiceAccount `eso-reader`: the course set it up for Exercise 4. Skip every `helm uninstall`, namespace and CRD line there: cert-manager and ESO on OKE are the class's.
+
+**Expected** (about 20 seconds): `0`. Helm doesn't remove CRDs a chart installed with `crds.enabled`, and deleting CRDs deletes every object of that kind: on a shared cluster, never do this casually.
 
 ## Troubleshooting
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
-| `openldap-0` `ImagePullBackOff` | module images not loaded | `lab images m14` |
-| `ldapadd: Can't contact LDAP server` | port-forward not running | start it again (Ex 1.2, line 2) |
-| `ldapadd: Already exists (68)` on `ou=people` | users.ldif loaded twice | fine; go on |
-| `helm install keycloak` fails with `duplicate entries for key [name="KC_HTTP_ENABLED"]` | values from before 4 Dec 2026 | `git -C ~/lab/course pull`, copy `keycloak-values.yaml` again |
-| `ldapadd: Already exists (68)` on `ou=groups` | OpenLDAP installed with the chart's demo seed (old values) | `helm uninstall openldap`, reinstall with the current `openldap-values.yaml` |
-| Login page: `Restart login cookie not found` | not using `localhost` (Secure cookies over HTTP) | open http://localhost:8090 on the VM's desktop |
-| Keycloak Pod restarts during start | memory limit too low, or the liveness probe fires before start-up ends | `kubectl describe pod keycloak-keycloakx-0`; wait, it usually settles |
-| `kcadm: HTTP 401` | credentials not configured, or the admin Secret changed | redo `config credentials` |
-| LDAP sync adds 0 users | wrong `usersDn` or bind password | console: User federation > shop-ldap > Test connection / Test authentication |
-| App: `invalid_client` | client secret wrong | read it again (Ex 2.2) and restart the container |
-| App: `mismatching_state` | cookies from an earlier attempt | open a private window |
-| Token has no `groups` | mapper missing, or sync before the group mapper existed | add the mapper; sync again |
+| `helm install cert-manager` times out | images not pre-pulled, or webhook not ready yet | `kubectl -n cert-manager get pods`; tell the instructor |
+| Certificate stuck `Issuing` | issuer not Ready, or wrong `issuerRef.kind` | `kubectl describe certificate`, then `kubectl describe certificaterequest` |
+| curl: `SSL certificate problem` | no `--cacert`, or connecting to an IP instead of `shop.lab` | use `--resolve shop.lab:30443:127.0.0.1` as written |
+| `curl: (7) Failed to connect … 30443` | `tls-proxy` not Ready (Secret missing) | `kubectl get pods -l app=tls-proxy` |
+| `curl` prints nothing right after apply | `web` not Ready yet (502 from nginx) | `kubectl rollout status deploy/web`, then again |
+| `kubectl wait … revision` times out | `renewBefore` not patched, or the issuer isn't Ready | `kubectl describe certificate shop-tls` |
+| SecretStore `InvalidProviderConfig` (kind) | `eso-reader` lacks RBAC in `vault-sim` | `kubectl -n vault-sim get rolebinding eso-reader` |
+| OKE SecretStore not Valid: `NotAuthorizedOrNotFound` | policy not in place for your namespace, or wrong vault OCID/region | tell the instructor; `echo $VAULT` |
+| `oci kms` commands fail with 404 for the key | used the wrong endpoint: keys use the vault's **management endpoint** | `--endpoint $MGMT` as written |

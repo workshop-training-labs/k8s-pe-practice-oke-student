@@ -1,6 +1,6 @@
 # M18 · Helm chart authoring: package the shop once, deploy it everywhere
 
-Outline topic 5.2. In M7 you *installed* other people's charts. Now you write one: the Day 1 two-tier shop (web + Redis) becomes a chart with templates, helpers, environment values, a schema, a hook and a test. You install it twice on kind (dev and prod), roll it back, then push it to OCIR as an OCI artifact and install it from there on OKE.
+Outline topic 5.2. In M6 you *installed* other people's charts. Now you write one: the Day 1 two-tier shop (web + Redis) becomes a chart with templates, helpers, environment values, a schema, a hook and a test. You install it twice on kind (dev and prod), roll it back, then push it to OCIR as an OCI artifact and install it from there on OKE.
 
 > **Ticket KG-118** · from: the other teams
 >
@@ -133,7 +133,7 @@ cat > shop/templates/_helpers.tpl <<'EOF'
 {{- end -}}
 {{- end -}}
 
-{{/* Labels on every object (the recommended app.kubernetes.io set from M5). */}}
+{{/* Labels on every object (the recommended app.kubernetes.io set from M4). */}}
 {{- define "shop.labels" -}}
 app.kubernetes.io/name: {{ .Chart.Name }}
 app.kubernetes.io/instance: {{ .Release.Name }}
@@ -567,7 +567,7 @@ helm registry logout "$REG"
 
 > **On OKE:** in context `oke`: `helm uninstall shop shop-dev shop-prod` (all three releases are in your namespace). Skip `kubectl delete namespace` there.
 
-Keep `~/lab/work/m18/shop/` and the OCIR repository `$BATCH/student$NN/charts/shop`: M19 delivers this chart with Argo CD, and M20 installs it from OCIR again.
+Keep `~/lab/work/m18/shop/` and the OCIR repository `$BATCH/student$NN/charts/shop`: M19 delivers this chart with Argo CD, and M22 installs it from OCIR again.
 
 ## Troubleshooting
 

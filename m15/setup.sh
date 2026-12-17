@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# lab start m15 - catch-up: Metrics Server, localhost/web:1.0 in kind.
-# APISIX, cert-manager and Keycloak are installed by the module and removed in its clean-up.
+# lab start m15 - catch-up: Metrics Server, localhost/web:1.0 in kind. DRAFT.
+# OpenLDAP and Keycloak are installed by the module (Exercises 1-2) and removed in its clean-up.
 source "$(dirname "$0")/../lib/catchup.sh"
 cu_context
 cu_metrics_server

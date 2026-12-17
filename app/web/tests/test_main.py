@@ -81,7 +81,7 @@ def test_chaos_burn_returns_at_once(client):
     assert c.post("/chaos/burn?seconds=1").json()["burning_seconds"] == 1
 
 
-# --- M07 / M10 hooks ---------------------------------------------------------------
+# --- M06 / M11 hooks ---------------------------------------------------------------
 def _reload(monkeypatch, tmp_path, **env):
     for k in ("METRICS", "ERROR_RATE", "OTEL_EXPORTER_OTLP_ENDPOINT"):
         monkeypatch.delenv(k, raising=False)

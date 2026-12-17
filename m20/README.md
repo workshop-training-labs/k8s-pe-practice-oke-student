@@ -1,453 +1,597 @@
-# M20 · Capstone: how the tools fit together
+# M20 · Distributions: OKE, OCNE and OpenShift basics
 
-All outline topics, and the course overview's "How the tools fit together". No new tools today: you assemble what you built in M1 to M19 into one path from code to a user's request, release a new version through it, watch it, deliver the same chart to OKE, and fix three incidents.
+Outline topics 1.3 and 1.5. You ask your kind cluster and the shared OKE cluster the same questions and compare the answers. Then you look at OKE from the OCI side, place Oracle Cloud Native Environment (OCNE) next to it, and deploy the course app on OpenShift (Red Hat Developer Sandbox). The break-fix moves a manifest that works on kind to OKE.
 
-> **Ticket KG-120** · from: everyone
+> **Ticket KG-120** · from: the CTO
 >
-> "Launch day. Release 1.1 of the shop through the whole platform you built this week, and keep it up through whatever goes wrong."
+> "Which Kubernetes do we bet on: managed OKE, OCNE in our own data centre, or OpenShift? One page, with evidence from real clusters."
 >
-> **Done when:** 1.1 is live through Git, the gateway and sign-in, and the three incidents are closed (Exercises 2-7).
+> **Done when:** you can compare the three from what your own clusters showed you (Exercises 1-4).
 
-**Time:** 75 minutes for the core (Exercises 0, 2, 3, 4 and incident 7.1). Exercises 1, 5, 6 and incidents 7.2-7.3 are optional: do them if you have time, or after the course.
+**Time:** about 1 hour 45 minutes (Exercise 1: 25 min, Exercise 2: 15 min, Exercise 3: 10 min, Exercise 4: 40 min, break-fix: 15 min).
 
 Key terms: [GLOSSARY.md#m20](../GLOSSARY.md#m20)
 
-**You need:** your VM, the OKE context `oke`, the OCIR repos from M2 and M18 (`$BATCH/student$NN/web`, `$BATCH/student$NN/charts/shop`) and `~/lab/work/m19/shop-deploy/` from M19 (the setup recreates it if missing). Run `lab start m20` first: it installs the platform (about 3 minutes).
+**You need:** M2 done, including Exercises 8 and 9 on OKE (context `oke`, namespace `student$NN`, OCI CLI working). For Exercise 4: your Red Hat account with the **Developer Sandbox** activated (the pre-course email). Everything runs from your lab VM.
 
-## The picture
+## Before you start
 
-```
- code ──podman build──► image ──push──► OCIR ──────────────────────────────┐
-                                                                            │
- chart (M18) ──git push──► Gitea ──pull──► Argo CD (M19) ──sync──► kind / OKE
-                                                                            │
- user ──HTTPS──► APISIX (M15) ──token check── Keycloak (M14)                │
-                   │  TLS from cert-manager (M13)                           ▼
-                   └──────────────► Service ──► web Pods (HPA, M7) ──► Redis
-                                                    │
-                                     stdout ──► Fluent Bit (M17) ──► log backend
-```
-
-| Step | Tool | Module |
-|---|---|---|
-| Build and store the app | Podman, OCIR | M2 |
-| Package it | Helm chart | M18 |
-| Deliver it from Git | Gitea, Argo CD | M19 |
-| Let users in safely | APISIX, Keycloak, cert-manager | M13-M15 |
-| Keep it running and scaled | probes, rollouts, HPA, PDBs | M3, M5, M7 |
-| See what happened | Fluent Bit, logs | M17 |
-| Run it in the cloud | OKE, OCIR | M2, M4, M9, M18 |
-
-> **Your track in this module:** Exercises 0-5 and 7: **kind** · Exercise 6 (optional): **OKE**.
-> OKE track: the capstone runs on kind, where the whole platform from this week is: `kubectl config use-context kind-lab` now. Exercise 6 names the `oke` context in every command.
-
-## Exercise 0: The platform
-
-**Where:** kind, whatever your track
-
-*In the story:* the morning of launch day: check every part of the platform you built is up.
+**Starting state:** kind cluster `lab` (M1), the `oke` context in your kubeconfig and a working OCI CLI (M2 Exercise 8), and on OKE your namespace `student$NN` with the `ocir-pull` Secret and the image `$BATCH/student$NN/web:1.0` in OCIR (M2 Exercise 9). M20 has no catch-up script: `lab start m20` prints "no catch-up step". The break-fix also needs `localhost/web:1.0` inside kind (M2 Exercise 1.5). If you ran `lab cluster` since M2, load it again: `rm -f /tmp/web-1.0.tar && podman save localhost/web:1.0 -o /tmp/web-1.0.tar && kind load image-archive /tmp/web-1.0.tar --name lab`.
 
 ```bash
-lab start m20
-lab status
+lab status                         # cluster 'lab' with 4 of 4 nodes Ready?
+lab update
+echo $NN                           # your seat number, e.g. 07
+kubectl config get-contexts -o name   # kind-lab and oke
+oci os ns get                      # the OCI CLI still works
 cp -r ~/lab/course/m20 ~/lab/work/ && cd ~/lab/work/m20
-kubectl get pods -A --no-headers | awk '{print $1}' | sort | uniq -c
-```
-
-**Expected** (`lab start m20` about 150 seconds; its last lines):
-
-```
-  - installing argocd
-  - shop chart into ~/lab/work/m19/shop-deploy (from m18/solution)
-Catch-up finished: kind-lab, 4 nodes Ready.
-Ready for m20.
-…
-      6 argocd
-      3 cert-manager
-      2 gateway
-      1 git
-      1 identity
-     15 kube-system
-      1 local-path-storage
-      5 logging
-```
-
-`logging` is the 4 Fluent Bit agents (one per node) plus the sink.
-
-`lab start m20` put the platform in place the way you did by hand in M13 to M19. Your job today is the **wiring** and the **delivery**.
-
-## Exercise 1 (optional): Predict the path
-
-**Where:** kind, whatever your track
-
-*In the story:* before anything moves, say which parts a customer's request passes through.
-
-Before you touch anything, fill in this table on paper, then check it as you go.
-
-| Question | Your answer |
-|---|---|
-| A user calls `https://shop.lab:30443/api/info` without a token. Which component answers, with what code? | |
-| Which component decides that 3 web Pods run instead of 1? | |
-| You `kubectl scale` the web Deployment to 5. What happens within a minute, and why? | |
-| A web Pod crashes and is replaced. Where can you still read its last request? | |
-| Where does the Redis password come from, and does an upgrade change it? | |
-
-*(The answers are in the notes, and the exercises show each one.)*
-
-## Exercise 2: Deliver the shop from Git
-
-**Where:** kind, whatever your track
-
-*In the story:* the shop goes out the only way allowed now: from Git.
-
-**2.1 Push the deploy repo to this Gitea.**
-
-```bash
-GITPW=$(kubectl -n git get secret git-student -o jsonpath='{.data.password}' | base64 -d)
-kubectl -n git port-forward svc/gitea 3000:3000 >/dev/null &
-sleep 2
-git config --global user.name >/dev/null || { git config --global user.name student; git config --global user.email student@shop.lab; }
-cd ~/lab/work/m19/shop-deploy
-[ -d .git ] || { git init -q -b main && git add . && git commit -qm "shop chart"; }
-git remote remove origin 2>/dev/null; git remote add origin http://localhost:3000/student/shop-deploy.git
-git config credential.helper 'cache --timeout=10800'
-echo "Git user: student   Git password: $GITPW"
-git push -u origin main
-cd ~/lab/work/m20
-```
-
-**Expected:** Git asks for the username and password once (from the echo line), then:
-
-```
-To http://localhost:3000/student/shop-deploy.git
- * [new branch]      main -> main
-branch 'main' set up to track 'origin/main'.
-```
-
-**2.2 One Application, fully automated.**
-
-```bash
-export ARGOCD_OPTS="--port-forward --port-forward-namespace argocd --plaintext"   # as in M19
-argocd login --username admin \
-  --password "$(kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d)"
-cat 02-app.yaml
-kubectl apply -f 02-app.yaml
-argocd app wait shop-dev --sync --health --timeout 240 | grep -E '^Sync Status|^Health Status'
-kubectl -n shop-dev get deploy,svc,secret -l app.kubernetes.io/instance=shop
-```
-
-**Expected** (about 25 seconds):
-
-```
-'admin:login' logged in successfully
-Context 'port-forward' updated
-application.argoproj.io/shop-dev created
-Sync Status:        Synced to main (247becd)
-Health Status:      Healthy
-NAME                         READY   UP-TO-DATE   AVAILABLE   AGE
-deployment.apps/shop-redis   1/1     1            1           8s
-deployment.apps/shop-web     1/1     1            1           8s
-
-NAME                 TYPE        CLUSTER-IP     EXTERNAL-IP   PORT(S)    AGE
-service/shop-redis   ClusterIP   10.96.64.63    <none>        6379/TCP   8s
-service/shop-web     ClusterIP   10.96.152.38   <none>        80/TCP     8s
-
-NAME                TYPE     DATA   AGE
-secret/shop-redis   Opaque   1      8s
-```
-
-`--sync --health` waits for both: with `--health` alone the wait can return while the PreSync hook still runs and nothing is deployed yet. The Application has M19's `ignoreDifferences` on the Redis Secret already, and `automated` sync from the start. `releaseName: shop` in the Application keeps the names from M18; without it the release would be named after the Application (`shop-dev`).
-
-## Exercise 3: Release 1.1 through the whole path
-
-**Where:** kind, whatever your track
-
-*In the story:* release 1.1, through Git and Argo CD, with nobody touching the cluster by hand.
-
-**3.1 The image.** In a real pipeline CI builds and pushes; here the 1.1 image is already in kind (`lab start m20` built it, as in M5). Check:
-
-```bash
-podman exec lab-control-plane crictl images | grep 'localhost/web'
 ```
 
 **Expected:**
 
 ```
-localhost/web                                   1.0                  560f1aed03755       148MB
-localhost/web                                   1.1                  f7929a1dca067       148MB
+07
+kind-lab
+oke
+{
+  "data": "<your tenancy namespace>"
+}
 ```
 
-**3.2 The release is a commit.**
+If `oke` is missing or `oci os ns get` fails, redo M2 Exercise 8 first (10 minutes).
+
+Every command in Exercise 1 names its cluster with `--context`, so you never have to switch, and you can't run something on the wrong cluster by accident.
+
+
+> **Your track in this module:** Exercise 1: kind and OKE side by side · Exercise 2: **OKE** · Exercise 3: no cluster needed · Exercise 4: the Red Hat Developer Sandbox · Break-fix challenge: kind and OKE side by side. In Exercise 1 and the break-fix every command names its cluster with `--context`, so the current context doesn't matter there.
+
+## Exercise 1: One API, two clusters (1.3)
+
+**Where:** kind and OKE side by side, whatever your track (every command names its cluster with `--context`)
+
+*In the story:* the CTO wants evidence, not opinions. Every difference you find here is one line in your one-page answer.
+
+kind and OKE both run Kubernetes v1.36.4 and answer the same API. Everything a *distribution* adds or changes is around that API: who runs the control plane, what the nodes are, which runtime, network and storage come built in. You find each difference with the same `kubectl` command on both clusters.
+
+**1.1 The nodes.**
 
 ```bash
-cd ~/lab/work/m19/shop-deploy
-sed -i 's/^appVersion: .*/appVersion: "1.1"/; s/^version: .*/version: 0.2.0/' shop/Chart.yaml
-git commit -qam "release web 1.1 (chart 0.2.0)" && git push -q
-cd ~/lab/work/m20
-argocd app get shop-dev --refresh >/dev/null
-until [ "$(kubectl -n shop-dev get deploy shop-web -o jsonpath='{.spec.template.spec.containers[0].image}')" = "localhost/web:1.1" ]; do sleep 2; done
-kubectl -n shop-dev rollout status deploy/shop-web --timeout=120s
-kubectl get --raw "/api/v1/namespaces/shop-dev/services/shop-web:80/proxy/api/info" | jq -c '{version, pod, title}'
-argocd app history shop-dev | tail -2
+kubectl --context kind-lab get nodes -o wide
+kubectl --context oke get nodes -o wide
 ```
 
-**Expected** (about 15 seconds from the push to the new Pod spec):
+**Expected** (OKE node names are their private IPs; yours may differ):
 
 ```
-Waiting for deployment "shop-web" rollout to finish: 1 old replicas are pending termination...
-deployment "shop-web" successfully rolled out
-{"version":"1.1","pod":"shop-web-75d6686f75-gq2lr","title":"Shop (dev)"}
-0       2026-12-04 18:02:37 +0530 IST  main (247becd)
-1       2026-12-04 18:02:58 +0530 IST  main (79cc30b)
+NAME                STATUS   ROLES           AGE    VERSION   INTERNAL-IP   ...  OS-IMAGE                       KERNEL-VERSION                             CONTAINER-RUNTIME
+lab-control-plane   Ready    control-plane   148m   v1.36.4   10.89.0.15    ...  Debian GNU/Linux 13 (trixie)   6.12.0-208.112.5.4.el9uek.x86_64 (amd64)   containerd://2.3.4
+lab-worker          Ready    <none>          148m   v1.36.4   10.89.0.16    ...  Debian GNU/Linux 13 (trixie)   6.12.0-208.112.5.4.el9uek.x86_64 (amd64)   containerd://2.3.4
+...
+NAME          STATUS   ROLES   AGE     VERSION   INTERNAL-IP   ...  OS-IMAGE                   KERNEL-VERSION                             CONTAINER-RUNTIME
+10.0.10.139   Ready    node    3d20h   v1.36.4   10.0.10.139   ...  Oracle Linux Server 8.10   5.15.0-325.221.6.6.el8uek.x86_64 (amd64)   cri-o://1.36.3-48.c6cc2c5b5b6.el8
+10.0.10.75    Ready    node    3d20h   v1.36.4   10.0.10.75    ...  Oracle Linux Server 8.10   5.15.0-325.221.6.6.el8uek.x86_64 (amd64)   cri-o://1.36.3-48.c6cc2c5b5b6.el8
+10.0.10.85    Ready    node    3d20h   v1.36.4   10.0.10.85    ...  Oracle Linux Server 8.10   5.15.0-325.221.6.6.el8uek.x86_64 (amd64)   cri-o://1.36.3-48.c6cc2c5b5b6.el8
 ```
 
-The migrate hook ran first (PreSync), the rollout replaced the Pod behind readiness, the API reports version 1.1, and the history has a new entry tied to the commit SHA. Nobody ran `kubectl` or `helm` against the cluster to release.
+Three differences in one table:
 
-## Exercise 4: The front door
+- **No control-plane node on OKE.** The API server, etcd, scheduler and controller manager run in Oracle's tenancy, not on nodes you can see.
+- **Same Kubernetes version, different runtime.** kind uses containerd; OKE uses CRI-O. Your Pods don't notice: both speak the Container Runtime Interface (CRI) and run the same OCI images.
+- **Different OS and kernel.** kind nodes are Debian containers sharing your VM's Oracle Linux 9 kernel (6.12). OKE nodes are Oracle Linux 8 VMs with their own kernel (5.15).
 
-**Where:** kind, whatever your track
-
-*In the story:* customers and partners come in through one front door: HTTPS, and a token from the company sign-in.
+**1.2 Where does a node come from?** A cloud distribution ties each node to a cloud resource:
 
 ```bash
-cat 01-edge.yaml
-kubectl apply -f 01-edge.yaml
-kubectl -n shop-dev wait --for=condition=Ready certificate/shop-tls --timeout=90s
-kubectl -n cert-manager get secret lab-root-ca -o jsonpath='{.data.ca\.crt}' | base64 -d > lab-root-ca.crt
-H="--cacert lab-root-ca.crt --resolve shop.lab:30443:127.0.0.1"
-sleep 3
-curl -s -o /dev/null -w 'page: %{http_code}\n' $H https://shop.lab:30443/
-curl -s -o /dev/null -w 'api, no token: %{http_code}\n' $H https://shop.lab:30443/api/info
-kubectl -n shop-dev run toolbox --image=docker.io/curlimages/curl:latest -- sleep infinity
-kubectl -n shop-dev wait --for=condition=Ready pod/toolbox --timeout=60s
-TOKEN=$(kubectl -n shop-dev exec toolbox -- curl -s -X POST \
-  http://keycloak-keycloakx-http.identity.svc/realms/shop/protocol/openid-connect/token \
-  -d grant_type=password -d client_id=shop-cli -d username=alice -d password=Shop-alice-2026 | jq -r .access_token)
-curl -s $H -H "Authorization: Bearer $TOKEN" https://shop.lab:30443/api/info | jq -c '{title, version: .version}'
+kubectl --context kind-lab get nodes -o custom-columns=NAME:.metadata.name,PROVIDER:.spec.providerID,PODCIDR:.spec.podCIDR
+kubectl --context oke get nodes -o custom-columns=NAME:.metadata.name,PROVIDER:.spec.providerID,PODCIDR:.spec.podCIDR
+kubectl --context oke get nodes -L node.kubernetes.io/instance-type,oci.oraclecloud.com/fault-domain
 ```
 
 **Expected:**
 
 ```
-certificate.cert-manager.io/shop-tls created
-apisixtls.apisix.apache.org/shop-tls created
-apisixroute.apisix.apache.org/shop created
-certificate.cert-manager.io/shop-tls condition met
-page: 200
-api, no token: 401
-pod/toolbox created
-pod/toolbox condition met
-{"title":"Shop (dev)","version":"1.1"}
+NAME                PROVIDER                              PODCIDR
+lab-control-plane   kind://podman/lab/lab-control-plane   10.244.0.0/24
+lab-worker          kind://podman/lab/lab-worker          10.244.3.0/24
+...
+NAME          PROVIDER                                                                                         PODCIDR
+10.0.10.139   ocid1.instance.oc1.ap-hyderabad-1.anuhsljrh6zwv6yc64iwor7josbtcp46tlkoezc5g27isdi673m2xuoshvbq   10.244.1.0/25
+10.0.10.75    ocid1.instance.oc1.ap-hyderabad-1.anuhsljrh6zwv6ycynpcp2etjobjxpkknje77seqprckus6a6e7c2jg2i4cq   10.244.0.0/25
+...
+NAME          STATUS   ROLES   AGE     VERSION   INSTANCE-TYPE         FAULT-DOMAIN
+10.0.10.139   Ready    node    3d20h   v1.36.4   VM.Standard.E5.Flex   FAULT-DOMAIN-2
+10.0.10.75    Ready    node    3d20h   v1.36.4   VM.Standard.E5.Flex   FAULT-DOMAIN-1
+10.0.10.85    Ready    node    3d20h   v1.36.4   VM.Standard.E5.Flex   FAULT-DOMAIN-3
 ```
 
-The token lasts 5 minutes: if a later step gives 401, run the `TOKEN=…` line again.
+`providerID` is the node's OCID: the **cloud controller manager** uses it to find the VM behind a node, to remove nodes whose VM is gone, and to create load balancers (M9). The labels it adds (shape, fault domain, zone) are what topology spread and affinity use (M5): the three workers sit in three fault domains, so spreading Pods across them survives a hardware failure. Both clusters give each node a slice of `10.244.0.0/16` for Pods: OKE here uses **flannel** (an overlay, like kind's kindnet). OKE can also run the VCN-native CNI, where every Pod gets a VCN IP.
 
-The page is public; the API needs Alice's token; TLS comes from the lab CA. The edge objects (Certificate, ApisixTls, ApisixRoute) are applied by hand here. In a real platform they'd sit in the deploy repo next to the chart, and Argo CD would deliver them too. **Discuss:** which team owns which file?
-
-## Exercise 5 (optional): Watch it
-
-**Where:** kind, whatever your track
-
-*In the story:* follow one customer's request through the logs, as on-call would.
-
-**5.1 One request, two log lines.**
+**1.3 Capacity and allocatable.**
 
 ```bash
-for i in $(seq 5); do curl -s -o /dev/null $H -H "Authorization: Bearer $TOKEN" "https://shop.lab:30443/api/info?trace=capstone-$i"; done
-sleep 10
-kubectl -n logging logs deploy/log-sink | grep 'capstone-3' | jq -c '{ns: .kubernetes.namespace_name, pod: .kubernetes.pod_name, log: (.log // .message)[0:90]}'
+kubectl --context kind-lab get nodes -o custom-columns=NAME:.metadata.name,CPU:.status.capacity.cpu,ALLOC_CPU:.status.allocatable.cpu,MEM:.status.capacity.memory,ALLOC_MEM:.status.allocatable.memory
+kubectl --context oke get nodes -o custom-columns=NAME:.metadata.name,CPU:.status.capacity.cpu,ALLOC_CPU:.status.allocatable.cpu,MEM:.status.capacity.memory,ALLOC_MEM:.status.allocatable.memory
 ```
 
 **Expected:**
 
 ```
-{"ns":"shop-dev","pod":"shop-web-75d6686f75-gq2lr","log":"INFO:     10.244.1.158:45006 - \"GET /api/info?trace=capstone-3 HTTP/1.1\" 200 OK"}
-{"ns":"gateway","pod":"apisix-6c84fd6c4d-zppbd","log":"10.89.0.1 - - [04/Dec/2026:12:33:53 +0000] shop.lab:30443 \"GET /api/info?trace=capstone-3 HTTP/2.0\" 200 278 0."}
+NAME                CPU   ALLOC_CPU   MEM          ALLOC_MEM
+lab-control-plane   4     4           32390824Ki   32390824Ki
+...
+NAME          CPU   ALLOC_CPU   MEM          ALLOC_MEM
+10.0.10.139   16    15783m      65540784Ki   60093104Ki
+...
 ```
 
-Two records for one request: APISIX in `gateway` (HTTP/2 from you, status 200) and the `shop-web` Pod in `shop-dev` (HTTP/1.1 from the gateway). The order depends on which agent flushed first. Times in the logs are UTC (M17).
+kind reports the whole VM on every node and reserves nothing. Each OKE node is an 8-OCPU (16 vCPU), 64 GB VM, and the kubelet keeps back about 220m CPU and 5 GiB of memory for the OS and itself (`kube-reserved`, `system-reserved`, eviction threshold). The scheduler only hands out **allocatable** (M3).
 
-**5.2 Self-heal, once more.**
+**1.4 Can you see the control plane?**
 
 ```bash
-kubectl -n shop-dev scale deploy/shop-web --replicas=5
-sleep 20; kubectl -n shop-dev get deploy shop-web
+kubectl --context kind-lab get pods -n kube-system -o wide | head -5
+kubectl --context oke get pods -n kube-system
+kubectl --context oke auth can-i list pods -n kube-system
 ```
 
 **Expected:**
 
 ```
-deployment.apps/shop-web scaled
-NAME       READY   UP-TO-DATE   AVAILABLE   AGE
-shop-web   1/1     1            1           106s
+NAME                                        READY   STATUS    RESTARTS   AGE    IP           NODE                ...
+coredns-589f44dc88-8bjtt                    1/1     Running   0          148m   10.244.0.2   lab-control-plane   ...
+coredns-589f44dc88-z7hc6                    1/1     Running   0          148m   10.244.0.4   lab-control-plane   ...
+etcd-lab-control-plane                      1/1     Running   0          148m   10.89.0.15   lab-control-plane   ...
+kindnet-9pq9d                               1/1     Running   0          148m   10.89.0.14   lab-worker3         ...
+Error from server (Forbidden): pods is forbidden: User "ocid1.user.oc1..aaaa..." cannot list resource "pods" in API group "" in the namespace "kube-system"
+no
 ```
 
-Back to 1 replica (values-dev.yaml): self-heal. Check your Exercise 1 answer.
+On kind you're cluster-admin and etcd is a Pod you can read. On OKE you're one tenant among 25: your user (its OCID, from the token the OCI CLI made) is an admin of `student$NN` only, plus read access to nodes, storage classes and CRDs. etcd and the API server aren't Pods at all; Oracle runs, backs up and patches them.
 
-## Exercise 6 (optional): The same chart on OKE
+**1.5 Storage that comes with the distribution.**
+
+```bash
+kubectl --context kind-lab get storageclass
+kubectl --context oke get storageclass
+```
+
+**Expected:**
+
+```
+NAME                 PROVISIONER             RECLAIMPOLICY   VOLUMEBINDINGMODE      ALLOWVOLUMEEXPANSION   AGE
+standard (default)   rancher.io/local-path   Delete          WaitForFirstConsumer   false                  148m
+NAME               PROVISIONER                       RECLAIMPOLICY   VOLUMEBINDINGMODE      ALLOWVOLUMEEXPANSION   AGE
+oci                oracle.com/oci                    Delete          Immediate              false                  3d20h
+oci-bv (default)   blockvolume.csi.oraclecloud.com   Delete          WaitForFirstConsumer   true                   3d20h
+```
+
+A PersistentVolumeClaim that asks for `storageClassName: standard` works on kind and stays `Pending` on OKE: there's no such class. Leaving `storageClassName` out uses each cluster's default, which is a local directory on kind and an OCI Block Volume on OKE (M12; we don't create block volumes in class).
+
+**1.6 Add-ons: what's installed besides Kubernetes.**
+
+```bash
+kubectl --context kind-lab get crd
+kubectl --context oke get crd -o custom-columns=GROUP:.spec.group --no-headers | sort | uniq -c
+```
+
+**Expected:**
+
+```
+No resources found
+      2 acme.cert-manager.io
+      4 cert-manager.io
+      2 extensions.istio.io
+      9 networking.istio.io
+      3 oci.oraclecloud.com
+      3 security.istio.io
+      1 telemetry.istio.io
+```
+
+Your kind cluster is plain Kubernetes: no CustomResourceDefinitions at all. OKE has cert-manager and Istio installed as **cluster add-ons** (Oracle installs and upgrades them), plus Oracle's own `oci.oraclecloud.com` types. A distribution is Kubernetes plus a set of choices like these.
+
+**Why it matters:** "it's all Kubernetes" is true for the API and false for everything around it. Before you move a workload between platforms, check the runtime, the CNI, the storage classes, the CRDs and what your user may do. Exercise 5 shows what happens if you don't.
+
+## Exercise 2: OKE from the OCI side (1.3)
 
 **Where:** OKE, whatever your track
 
-*In the story:* the same chart on the cloud cluster, for the CTO who asked in Module 4.
+*In the story:* with OKE, Kestrel Goods hands the control plane to Oracle. Find out exactly what that buys and what stays with the platform team.
+
+The cluster is also an OCI resource with its own API. Students have `use clusters` in compartment `k8s-pe`, which includes reading it.
+
+**2.1 The cluster's settings.**
 
 ```bash
-NS=$(oci os ns get --query data --raw-output)
-REG=ocir.ap-hyderabad-1.oci.oraclecloud.com
-read -rsp 'Auth token: ' TOKEN_OCIR; echo
-printf '%s' "$TOKEN_OCIR" | helm registry login "$REG" -u "$NS/training/$BATCH-$NN" --password-stdin; unset TOKEN_OCIR
-helm show chart oci://$REG/$NS/$BATCH/student$NN/charts/shop --version 0.1.0 | grep -E '^(version|appVersion)'
-helm --kube-context oke install shop oci://$REG/$NS/$BATCH/student$NN/charts/shop --version 0.1.0 \
-  -n student$NN --no-hooks \
-  --set web.image.repository=$REG/$NS/$BATCH/student$NN/web --set 'imagePullSecrets[0].name=ocir-pull' \
-  --set redis.enabled=false --set web.title="Shop on OKE (capstone)"
-kubectl --context oke rollout status deploy/shop-web
-kubectl --context oke logs -l app.kubernetes.io/component=web --tail=3
-helm --kube-context oke uninstall shop -n student$NN
+CLUSTER=$(kubectl config view --minify --context oke -o jsonpath='{.users[0].user.exec.args}' | grep -o 'ocid1.cluster[^"]*')
+oci ce cluster get --cluster-id "$CLUSTER" --output table --query 'data.{name:name,version:"kubernetes-version",type:type,cni:"cluster-pod-network-options"[0]."cni-type",public:endpoints."public-endpoint",upgrades:"available-kubernetes-upgrades"}'
 ```
 
-Already logged in to Helm from M18 (the login survives reboots)? Skip the three login lines.
+**Expected:**
 
-**Expected:** `appVersion: "1.0"` and `version: 0.1.0` pulled from OCIR; `STATUS: deployed`; the rollout finishes in about 10 seconds with two Pods Running on different OKE nodes; the logs show `Uvicorn running on http://0.0.0.0:8080` and `GET /healthz ... 200 OK` (readiness uses `/healthz` because Redis is off, see M18 6.4); then `release "shop" uninstalled`. The same chart and the same image ran on a laptop-sized kind cluster and on a managed cloud cluster; only values changed. (Argo CD could deliver to OKE too, as a second destination cluster: `argocd cluster add`.)
+```
++-----------------+------------+--------------------+------------------+------------------------+---------+
+| cni             | name       | public             | type             | upgrades               | version |
++-----------------+------------+--------------------+------------------+------------------------+---------+
+| FLANNEL_OVERLAY | k8s-pe-27jan-oke | 129.225.77.33:6443 | ENHANCED_CLUSTER | ['v1.37.0', 'v1.37.1'] | v1.36.4 |
++-----------------+------------+--------------------+------------------+------------------------+---------+
+etag: <hash>--gzip
+```
 
-## Exercise 7: Three incidents
+- `ENHANCED_CLUSTER`: OKE's paid tier (per cluster-hour) with add-ons, workload identity (M14) and a financially backed SLA. A `BASIC_CLUSTER` has a free control plane and fewer features.
+- `public`: the API endpoint your kubeconfig talks to. Nodes are in a private subnet with no public IPs.
+- `etag`: the resource version OCI uses for safe concurrent updates, like `resourceVersion` in Kubernetes.
+- `upgrades`: the versions OKE offers from here. Upgrading the control plane is one OCI call; the nodes follow separately, pool by pool (M21).
 
-**Where:** kind, whatever your track
-
-*In the story:* three incidents on launch day. Diagnose before you open an answer, as on a real call.
-
-7.1 is part of the core; 7.2 and 7.3 are optional. Each starts with a command that breaks something, the way a bad commit or a mistake would. Write down your diagnosis before you open the answer.
-
-**7.1 "The API is down after the last release."**
+**2.2 Add-ons and versions.**
 
 ```bash
-cd ~/lab/work/m19/shop-deploy
-sed -i 's/targetPort: http/targetPort: 8081/' shop/templates/web-service.yaml
-git commit -qam "service: use the new port" && git push -q; cd ~/lab/work/m20
-argocd app get shop-dev --refresh >/dev/null; sleep 15
-curl -s -o /dev/null -w '%{http_code}\n' $H -H "Authorization: Bearer $TOKEN" https://shop.lab:30443/api/info
+oci ce cluster list-addons --cluster-id "$CLUSTER" --output table --query 'data[].{name:name,version:"current-installed-version"}'
+oci ce cluster-options get --cluster-option-id all --query 'data."kubernetes-versions"' --output json | tr -d '\n '; echo
 ```
 
-<details><summary>Answer</summary>
+**Expected:**
 
 ```
-502
++-------------------------+--------------------------+
+| name                    | version                  |
++-------------------------+--------------------------+
+| CertManager             | v1.21.3+261112           |
+| CoreDNS                 | v1.12.2-fips-73          |
+| Flannel                 | v0.27.3-r1-9581c01061a-1 |
+| Istio                   | v1.30.4+261029           |
+| KubeProxy               | v1.36.4+261103           |
+| KubernetesMetricsServer | v0.9.0+261123            |
+| NodeProblemDetector     | v0.8.20                  |
+| NvidiaGpuPlugin         | v0.19.0+260417           |
+| ObservabilityAgent      | v1.0.0                   |
++-------------------------+--------------------------+
+["v1.34.0","v1.34.1","v1.34.2","v1.34.10","v1.35.0","v1.35.2","v1.36.0","v1.36.1","v1.36.4","v1.37.0","v1.37.1"]
 ```
 
-`502` from APISIX. Argo CD says `Synced` and `Healthy`: the Deployment is fine, so health checks pass. The EndpointSlice shows the port, where nothing listens (M9):
+Your versions may be newer: unless an add-on is pinned, OKE updates it automatically (CertManager and Metrics Server changed between 3 and 6 Dec). To see whether one is pinned:
 
 ```bash
-argocd app get shop-dev | grep -E '^Sync Status|^Health Status'
-kubectl -n shop-dev get endpointslices -l kubernetes.io/service-name=shop-web
+oci ce cluster get-addon --cluster-id "$CLUSTER" --addon-name CertManager --query 'data.{pinned:version,installed:"current-installed-version"}'
 ```
 
-```
-Sync Status:        Synced to main (64d39e8)
-Health Status:      Healthy
-NAME             ADDRESSTYPE   PORTS   ENDPOINTS      AGE
-shop-web-nrpfc   IPv4          8081    10.244.2.211   61s
-```
+**Expected:**
 
-The fix is a revert in Git, not a `kubectl edit` (self-heal would undo that):
-
-```bash
-cd ~/lab/work/m19/shop-deploy && git revert --no-edit HEAD && git push -q && cd ~/lab/work/m20
-argocd app get shop-dev --refresh >/dev/null; sleep 15
-curl -s -o /dev/null -w 'after revert: %{http_code}\n' $H -H "Authorization: Bearer $TOKEN" https://shop.lab:30443/api/info
+```
+{
+  "installed": "v1.21.3+261112",
+  "pinned": null
+}
 ```
 
-`after revert: 200`.
+`pinned` is `null` when OKE keeps the add-on up to date for you, and a version (for example `v1.30.4` for Istio on this cluster) when someone pinned it.
 
-Lesson: "Synced and Healthy" means "equal to Git and Pods are ready", not "the service works". Keep an end-to-end check (the chart's `helm test`, or a synthetic request through the gateway).
+Even CoreDNS, kube-proxy and the CNI are add-ons Oracle versions and patches. On kind, the same components come with the node image and you upgrade them yourself by recreating the cluster. OKE offers only a few minor versions at a time (here 1.34 to 1.37), so a cluster that is never upgraded falls out of support within about a year.
+
+**2.3 Who does what.** Read the table and answer the question under it.
+
+| Task | kind (you) | OKE (managed) | OCNE (self-managed) |
+|---|---|---|---|
+| Run, back up and patch etcd and the API server | you | **Oracle** | you |
+| Upgrade the control plane | recreate the cluster | one OCI call (you choose when) | `ocne cluster` upgrade (you) |
+| Upgrade nodes | recreate the cluster | you replace or cycle node pools | you |
+| Patch the node OS | n/a (your VM) | you (new node image) | you |
+| CNI, CoreDNS, kube-proxy | built into the node image | add-ons Oracle versions | you choose and install |
+| Your workloads, RBAC, quotas, network policy | you | **you** | you |
+
+**Question:** your team runs on OKE and a CVE hits the API server. Who patches it, and who patches a CVE in your app's base image? (Answer at the end of Exercise 3.)
+
+## Exercise 3: Where OCNE fits (1.3, reading)
+
+**Where:** no cluster needed
+
+*In the story:* the option for the company's own data centre.
+
+**Oracle Cloud Native Environment (OCNE)** is Oracle's Kubernetes distribution for clusters **you run yourself**: on-premises, on bare metal, on other clouds, or on OCI VMs you manage. Version 2 installs clusters with the `ocne` CLI from an immutable node image (Oracle Container Host for Kubernetes), and adds an application catalog for components such as Istio or Prometheus.
+
+| | OKE | OCNE | OpenShift |
+|---|---|---|---|
+| Where it runs | OCI only | anywhere (on-prem, edge, any cloud) | anywhere; also managed as ROSA, ARO, OSD |
+| Who runs the control plane | Oracle | you | you (self-managed) or Red Hat / the cloud (managed) |
+| Node OS | Oracle Linux | Oracle Container Host for Kubernetes | Red Hat Enterprise Linux CoreOS |
+| Runtime | CRI-O | CRI-O | CRI-O |
+| What's added on top | OCI integration: LB, block/file storage, IAM, Vault | catalog of add-ons, Oracle support | a full platform: builds, registry, Routes, console, Operators, strict security defaults |
+| Choose it when… | you run on OCI and want the control plane managed | you must run Kubernetes outside a public cloud with Oracle support | you want one opinionated platform with developer tooling everywhere |
+
+**Why it matters:** the distribution decides your operating model more than your workloads. On OKE you give up control of the control plane in exchange for not running it. On OCNE you keep full control and the full on-call duty.
+
+<details>
+<summary>Answer to the question in 2.3</summary>
+
+Oracle patches the API server, because OKE manages the control plane (you still choose when to upgrade to a new Kubernetes version). Your team patches the app's base image and redeploys: nothing managed reaches into your images.
 
 </details>
 
-**7.2 (optional) "Alice gets 401 with a fresh token."**
+## Exercise 4: OpenShift on the Developer Sandbox (1.5)
+
+**Where:** the Red Hat Developer Sandbox (OpenShift), whatever your track
+
+*In the story:* the third candidate. OpenShift ships many of the guard rails your platform team would otherwise build itself.
+
+OpenShift is Kubernetes plus a platform: a web console, a built-in image registry and builds, Routes for HTTP(S) entry, Projects, and strict security defaults. The **Developer Sandbox** gives you a project on a shared OpenShift cluster for 30 days. You aren't cluster-admin there, just as on OKE. About 15 minutes of typing; the build in 4.3 takes about a minute.
+
+**4.1 Log in with `oc`.** Do the browser part in **Chrome on the VM** (bookmark the Sandbox page), so the token never leaves the VM. In the Sandbox, click **Launch** on the OpenShift tile, then your user name (top right) → **Copy login command** → log in again if asked → **Display Token**. Keep that page open: you need the token and the server URL.
+
+First point this terminal at a separate kubeconfig file, so `oc login` can't touch your kind and OKE contexts:
 
 ```bash
-kubectl -n identity port-forward svc/keycloak-keycloakx-http 8085:80 >/dev/null &
-sleep 2
-TOKEN2=$(curl -s -X POST localhost:8085/realms/shop/protocol/openid-connect/token \
-  -d grant_type=password -d client_id=shop-cli -d username=alice -d password=Shop-alice-2026 | jq -r .access_token)
-curl -s -o /dev/null -w '%{http_code}\n' $H -H "Authorization: Bearer $TOKEN2" https://shop.lab:30443/api/info
+export KUBECONFIG=$HOME/.kube/sandbox.kubeconfig        # this terminal only
+echo $KUBECONFIG
 ```
 
-<details><summary>Answer</summary>
+**Expected:**
 
 ```
-401
+/home/student/.kube/sandbox.kubeconfig
 ```
 
-Decode it: `echo "$TOKEN2" | cut -d. -f2 | tr '_-' '/+' | base64 -d 2>/dev/null | jq .iss` shows `http://localhost:8085/realms/shop`, but APISIX trusts `http://keycloak-keycloakx-http.identity.svc/realms/shop` (M15). Same realm, same keys, different issuer, so the token is refused. Fix: get tokens from the address the gateway knows (the toolbox Pod), or set a fixed public hostname in Keycloak (`KC_HOSTNAME`) that both sides use. Stop the port-forward: `pkill -f '[p]ort-forward svc/keycloak'`.
+Do this again in every new terminal you use for the Sandbox. If you skip it, `oc login` writes into `~/.kube/config` and makes the Sandbox your current context, and your prompt changes from `(kind-lab:...)` to an `openshiftapps` context (Troubleshooting has the recovery).
+
+```bash
+read -rp 'Server (https://api....:6443): ' SERVER
+read -rsp 'Token (sha256~...): ' TOKEN; echo
+oc login --server="$SERVER" --token="$TOKEN"; unset TOKEN
+oc project "$(oc whoami)-dev"
+oc whoami
+oc project
+```
+
+**Expected:**
+
+```
+Logged into "https://api.<cluster>.p1.openshiftapps.com:6443" as "<your-user>" using the token provided.
+
+You have access to the following projects and can switch between them with 'oc project <projectname>':
+
+    openshift-virtualization-os-images
+    sandbox-shared-models
+    <your-user>-dev
+
+Using project "".
+Now using project "<your-user>-dev" on server "https://api.<cluster>.p1.openshiftapps.com:6443".
+<your-user>
+Using project "<your-user>-dev" on server "https://api.<cluster>.p1.openshiftapps.com:6443".
+```
+
+The two extra projects are shared, read-only ones (OpenShift Virtualization images and shared AI models). Yours is `<your-user>-dev`; because you can see three, `oc login` picks none, so you choose yours with `oc project`.
+
+`oc` is `kubectl` plus OpenShift commands: every `kubectl` command you know works with `oc`, and `kubectl` itself works with this kubeconfig too.
+
+**4.2 A Project is a namespace with rules around it.**
+
+```bash
+oc new-project m20-test
+oc auth can-i create pods
+oc get project $(oc project -q) -o json | jq -r '.metadata.annotations | to_entries[] | select(.key|test("uid-range|requester")) | "\(.key)=\(.value)"'
+```
+
+**Expected:**
+
+```
+Error from server (Forbidden): You may not request a new project via this API.
+yes
+openshift.io/requester=<your-user>
+openshift.io/sa.scc.uid-range=1013390000/10000
+```
+
+On OpenShift you ask for a Project, and the platform creates the namespace with your role binding, quotas and a **UID range** (yours will differ). The Sandbox doesn't let you request more. Remember the UID range: it explains 4.5.
+
+**4.3 Build the course app inside the cluster.** OpenShift has its own registry and build system. You upload the app's source folder; OpenShift builds it with the same Containerfile you used in M2.
+
+```bash
+oc new-build --name web --binary --strategy docker
+oc patch bc/web --type=merge -p '{"spec":{"strategy":{"dockerStrategy":{"dockerfilePath":"Containerfile"}}}}'
+oc start-build web --from-dir ~/lab/course/app/web --follow | tail -5
+oc get imagestream web
+```
+
+**Expected** (about a minute; the middle of the build log is cut here):
+
+```
+    * A Docker build using binary input will be created
+      * The resulting image will be pushed to image stream tag "web:latest"
+      * A binary build was created, use 'oc start-build --from-dir' to trigger a new build
+
+--> Creating resources with label build=web ...
+    imagestream.image.openshift.io "web" created
+    buildconfig.build.openshift.io "web" created
+--> Success
+buildconfig.build.openshift.io/web patched
+Uploading directory "/home/student/lab/course/app/web" as binary input for the build ...
+Copying config sha256:...
+Writing manifest to image destination
+Successfully pushed image-registry.openshift-image-registry.svc:5000/<your-user>-dev/web@sha256:...
+Push successful
+NAME   IMAGE REPOSITORY                                                                              TAGS     UPDATED
+web    default-route-openshift-image-registry.apps.<cluster>.p1.openshiftapps.com/<your-user>-dev/web   latest   2 seconds ago
+```
+
+A **BuildConfig** describes how to build; a **Build** is one run; an **ImageStream** tracks the result in the internal registry. On kind and OKE you built with Podman and pushed yourself (M2).
+
+**4.4 Deploy it and give it a Route.**
+
+```bash
+oc new-app web --name web -e APP_TITLE="Running on OpenShift"
+oc rollout status deployment/web
+oc create route edge web --service web
+HOST=$(oc get route web -o jsonpath='{.spec.host}')
+curl -s https://$HOST/api/info | jq -c '{title,pod,namespace}'
+```
+
+**Expected** (parts):
+
+```
+--> Found image 0f01d72 (46 seconds old) in image stream "<your-user>-dev/web" under tag "latest" for "web"
+...
+--> Success
+    Application is not exposed. You can expose services to the outside world by executing one or more of the commands below:
+     'oc expose service/web'
+...
+Waiting for deployment "web" rollout to finish: 0 of 1 updated replicas are available...
+deployment "web" successfully rolled out
+route.route.openshift.io/web created
+{"title":"Running on OpenShift","pod":"web-74fd787d99-dqwmx","namespace":"unknown"}
+```
+
+`oc expose` would make a plain-HTTP Route; we create an `edge` Route instead to get TLS. **`"namespace":"unknown"`** is a lesson too: the app reads `POD_NAMESPACE`, which the manifest you wrote in M2 sets from the Downward API. `oc new-app` generated its own Deployment and doesn't set it. A generated manifest is quick; the one you own says exactly what the app gets.
+
+A **Route** is OpenShift's HTTP(S) entry. It existed before Ingress, terminates TLS at the cluster's router (`edge`) and gives you a public host name with a valid certificate. On OKE you'd use a LoadBalancer Service or the Gateway API (M9).
+
+**4.5 Security defaults: who does your container run as?**
+
+```bash
+oc get pod -l deployment=web -o jsonpath='{.items[0].metadata.annotations.openshift\.io/scc}'; echo
+oc exec deploy/web -- id
+podman run --rm localhost/web:1.0 id
+```
+
+**Expected** (the first UID comes from your range in 4.2):
+
+```
+restricted-v2
+uid=1013390000(1013390000) gid=0(root) groups=0(root),1013390000
+uid=10001(10001) gid=0(root) groups=0(root)
+```
+
+The image says `USER 10001`, yet OpenShift ran it as `1013390000`, a UID from your project's range. The **restricted-v2 SecurityContextConstraint** (SCC) forces a random non-root UID, drops all capabilities and blocks privilege escalation, for every Pod, by default. Our image works because it owns nothing and only needs to read its files. Many public images assume root:
+
+```bash
+oc run root-test --image=docker.io/library/nginx:1.27
+sleep 20; oc get pod root-test; oc logs root-test | tail -1
+```
+
+**Expected** (STATUS is `Error` or `CrashLoopBackOff`: it alternates):
+
+```
+NAME        READY   STATUS   RESTARTS      AGE
+root-test   0/1     Error    2 (14s ago)   21s
+nginx: [emerg] mkdir() "/var/cache/nginx/client_temp" failed (13: Permission denied)
+```
+
+The same image runs fine on kind and OKE, where nothing stops a container from running as root. On OpenShift you choose a non-root image (`nginxinc/nginx-unprivileged`) or ask an admin for a different SCC. Kubernetes' own **Pod Security Admission** (`restricted` level) gives you similar rules on any cluster (M13).
+
+**4.6 Clean up the Sandbox.** Name the kinds: `oc delete all` also walks deprecated kinds and prints warnings about them.
+
+```bash
+oc delete pod root-test
+oc delete deployment,svc,route,bc,is -l app=web
+oc delete bc,is -l build=web --ignore-not-found
+oc get deployment,svc,route,bc,is,pods
+unset KUBECONFIG                    # back to kind and OKE in this terminal
+kubectl config current-context
+```
+
+**Expected** (the last two lines):
+
+```
+No resources found in <your-user>-dev namespace.
+kind-lab
+```
+
+**Why it matters:** OpenShift's defaults (no root, no new projects without a request, builds and routes built in) are exactly the guard rails a platform team otherwise builds itself on plain Kubernetes. Moving to OpenShift is easy for workloads that already follow them and painful for those that don't.
+
+## Break-fix challenge (15 minutes): "It works on kind"
+
+**Where:** kind and OKE side by side, whatever your track (every command names its cluster with `--context`)
+
+*In the story:* a developer says "it works on kind" and asks you to put it on the cloud cluster.
+
+`90-breakfix.yaml` is a Deployment that runs on your kind cluster. First see it work there:
+
+```bash
+kubectl --context kind-lab create namespace m20
+kubectl --context kind-lab apply -f 90-breakfix.yaml
+kubectl --context kind-lab -n m20 rollout status deploy/portable
+```
+
+**Expected:** `deployment "portable" successfully rolled out`, both Pods on `lab-worker`.
+
+Now make it run on OKE, in your namespace, with 2/2 Pods ready. Rules: apply a copy of the file (`cp 90-breakfix.yaml portable-oke.yaml`), read every error message, and change only the copy. There are **three** reasons it fails on OKE, and each one shows up only after you fix the one before.
+
+```bash
+cp 90-breakfix.yaml portable-oke.yaml
+kubectl --context oke apply -f portable-oke.yaml
+```
+
+<details>
+<summary>Answer (try first)</summary>
+
+1. **Forbidden.** The manifest hard-codes `namespace: m20`. On a shared cluster you may only write to your own namespace:
+
+   ```
+   Error from server (Forbidden): ... deployments.apps "portable" is forbidden: User "ocid1.user.oc1..aaaa..." cannot get resource "deployments" in API group "apps" in the namespace "m20"
+   ```
+
+   Fix: delete the `namespace:` line (the context's namespace `student$NN` is used).
+
+2. **Pending.** The `nodeSelector` names a kind node. `kubectl --context oke get events --field-selector reason=FailedScheduling`:
+
+   ```
+   0/3 nodes are available: 3 node(s) didn't match Pod's node affinity/selector. ...
+   ```
+
+   Fix: delete the `nodeSelector` block. Select nodes by labels every cluster has (`kubernetes.io/arch`, `topology.kubernetes.io/zone`), never by a node name.
+
+3. **ImagePullBackOff.** `localhost/web:1.0` exists only inside your kind nodes. On OKE, `localhost` is the node itself:
+
+   ```
+   Failed to pull image "localhost/web:1.0": RegistryUnavailable: unable to pull image: initializing source docker://localhost/web:1.0: pinging container registry localhost: Get "https://localhost/v2/": dial tcp [::1]:443: connect: connection refused
+   ```
+
+   Fix: use the image you pushed to OCIR in M2, with the pull secret:
+
+   ```bash
+   REG=ocir.ap-hyderabad-1.oci.oraclecloud.com; NS=$(oci os ns get --query data --raw-output)
+   sed -i -e '/^  namespace: m20/d' -e '/nodeSelector:/,+1d' \
+          -e "s#image: localhost/web:1.0#image: $REG/$NS/$BATCH/student$NN/web:1.0#" portable-oke.yaml
+   sed -i 's#^    spec:#    spec:\n      imagePullSecrets:\n      - name: ocir-pull#' portable-oke.yaml
+   kubectl --context oke apply -f portable-oke.yaml
+   kubectl --context oke rollout status deploy/portable
+   ```
+
+   **Expected:** `deployment "portable" successfully rolled out`.
+
+The lesson: a manifest is portable only if it avoids names that belong to one cluster: namespaces, node names, local image names, storage class names.
 
 </details>
 
-**7.3 (optional) "The logs stopped."**
+> **OKE track:** these are exactly the changes `oke-yaml` (Module 2) makes for you: namespace, image and pull secret. It does **not** remove a `nodeSelector` that names a kind node: a manifest that does that isn't portable, and the helper shouldn't hide it.
 
-```bash
-kubectl -n logging scale deploy/log-sink --replicas=0
-for i in $(seq 3); do curl -s -o /dev/null $H -H "Authorization: Bearer $TOKEN" "https://shop.lab:30443/api/info?trace=lost-$i"; done
-kubectl -n logging logs ds/fluent-bit --tail=5
-```
+**Close the ticket (KG-120):** write the one-page answer for the CTO as three rows (OKE, OCNE, OpenShift) and three columns: who runs the control plane, what you still operate, and one thing you found in this module's exercises. Your instructor compares answers at the end of the day.
 
-<details><summary>Answer</summary>
+## End of Day 1 at Kestrel Goods
 
-```
-[2026/12/04 12:34:57.472] [error] [engine] chunk '1-1796387685.701694715.flb' cannot be retried: task_id=0, input=tail.0 > output=forward.0
-[2026/12/04 12:35:01.472] [error] [output:forward:forward.0] no upstream connections available
-[2026/12/04 12:35:05.472] [ warn] [engine] failed to flush chunk '1-1796387704.827535168.flb', retry in 9 seconds: task_id=0, input=tail.0 > output=forward.0 (out_id=0)
-```
-
-The backend is gone, so the agents can't deliver. Bring the sink back:
-
-```bash
-kubectl -n logging scale deploy/log-sink --replicas=1
-kubectl -n logging rollout status deploy/log-sink
-sleep 60; kubectl -n logging logs deploy/log-sink | grep -c lost-
-```
-
-`0`: the `lost-` requests never arrive, just as in M17's break-fix. With memory buffering and the chart's retry limit, a chunk that `cannot be retried` is dropped. The application ran fine the whole time; only its logs are gone, and nobody noticed. Lessons: alert on the pipeline itself (`fluentbit_output_errors_total`, `fluentbit_output_retries_failed_total`, or the backend's ingestion rate), not only on the apps; for logs you can't lose, use `storage.type filesystem` and a higher `Retry_Limit`.
-
-</details>
-
-**Close the ticket (KG-120):** launch day is done when 1.1 answers through the front door with a valid token (Exercises 3 and 4), and each incident in Exercise 7 has a cause and a fix written down. For the Wrap-up, look back at tickets KG-101 to KG-119: each one built a part of the picture at the top of this module.
-
-## Wrap-up
-
-> **Launch day, 18:00 at Kestrel Goods**
+> At 17:50 a message arrives from the storefront team: "Today's release dropped 14 orders in the 40 seconds it took. And the cloud team patches every node tomorrow night. Will the shop survive both?"
 >
-> Release 1.1 is live. It came in from Git, through the gateway, behind sign-in, and it scaled through the evening without anyone watching it. When the three incidents hit, you found each one from the logs and metrics you set up yourselves. On Monday you joined a shop run by hand; tonight it runs on a platform, and you built every part of it.
-
-Go back to your Exercise 1 table and correct it. Then, in two sentences each: what would you automate first in your own platform, and what would you keep as a manual, reviewed step?
+> **Tomorrow's first ticket:** KG-104.
 
 ## Clean-up
 
 ```bash
-kubectl -n shop-dev delete -f 01-edge.yaml; kubectl -n shop-dev delete pod toolbox --now
-argocd app delete shop-dev --cascade --yes --wait
-argocd logout port-forward
-pkill -f '[k]ubectl.*port-forward' || true
-helm uninstall argocd -n argocd --wait; helm uninstall fluent-bit -n logging; helm uninstall keycloak -n identity
-helm uninstall apisix -n gateway; helm uninstall cert-manager -n cert-manager
-kubectl delete clusterissuer selfsigned lab-ca
-kubectl delete namespace argocd logging identity gateway cert-manager git shop-dev
-kubectl get crd -o name | grep -E 'argoproj.io|cert-manager.io|apisix.apache.org' | xargs -r kubectl delete
-helm registry logout ocir.ap-hyderabad-1.oci.oraclecloud.com; unset TOKEN TOKEN2 GITPW H ARGOCD_OPTS
+kubectl --context oke delete deployment portable --ignore-not-found
+kubectl --context kind-lab delete namespace m20
+cd ~/lab/work && lab status
 ```
 
-**Expected** (about a minute; shortened): `application 'shop-dev' deleted`, five `release "…" uninstalled` lines, Helm's notes about CRDs it keeps (`These resources were kept due to the resource policy`), two ClusterIssuers and seven namespaces deleted, then the CRDs. (`helm registry logout` says it isn't logged in if you skipped Exercise 6.)
-
-Or reset the whole kind cluster to the course baseline in one go: `lab cluster`.
+**Expected:** `deployment.apps "portable" deleted` (if you got that far) and `namespace "m20" deleted`. Keep the OCIR image, the `ocir-pull` Secret and your `oke` context: later modules use them. Your Sandbox stays active for 30 days; M20 is the only module that uses it.
 
 ## Troubleshooting
 
-| Symptom | Cause | Fix |
+| Symptom | Likely cause | Fix |
 |---|---|---|
-| `lab start m20` stops at Keycloak | not enough memory, or the Pod was still starting | run `lab start m20` again: it skips what is done |
-| `argocd …`: `server address unspecified` | `ARGOCD_OPTS` not set in this shell | `export ARGOCD_OPTS="--port-forward --port-forward-namespace argocd --plaintext"` |
-| `git commit`: `empty ident name` | no Git author | `git config --global user.name student; git config --global user.email student@shop.lab` |
-| 401 in Ex 5 or 7 with a token that worked before | the token expired (5 minutes) | run the `TOKEN=…` line from Exercise 4 again |
-| `argocd app wait` times out on Progressing | the 1.1 image isn't in kind | `lab start m20` again (loads both images) |
-| 404 from APISIX for shop.lab | ApisixRoute backend name doesn't match the Service | `kubectl -n shop-dev get svc`; `serviceName` must be `shop-web` (`releaseName: shop` in 02-app.yaml) |
-| 401 with a fresh token | issuer mismatch or older than 5 minutes | Exercise 7.2 |
-| `helm show chart oci://…`: not found | chart 0.1.0 wasn't pushed in M18 | M18 Exercise 6.1-6.3 |
-| OKE Pod `ImagePullBackOff` | missing `ocir-pull` or wrong repo path | M2 9.5 |
+| `error: context "oke" does not exist` | M2 Exercise 8 not done on this VM | M2 8.1-8.3 (10 minutes) |
+| `kubectl --context oke ...`: `Unauthorized` | OCI CLI key or config problem | `oci os ns get` and read the error; M2 troubleshooting |
+| `oci ce ...`: `NotAuthorizedOrNotFound` | wrong region or cluster OCID | `echo $CLUSTER` (must start `ocid1.cluster`); the region in `~/.oci/config` must be `ap-hyderabad-1` |
+| `oci ce cluster list-addons` is refused but `cluster get` works | your policy doesn't cover add-ons | tell the instructor; read the add-ons from the slide |
+| `oc login`: `error: The token provided is invalid or expired` | Sandbox tokens last about a day | copy a new login command from the console |
+| Your kind/OKE commands go to OpenShift; the prompt shows an `openshiftapps` context in a normal terminal | `oc login` ran without `export KUBECONFIG=...` (4.1) and wrote into `~/.kube/config` | While the Sandbox is current: `kubectl config view --minify --flatten > ~/.kube/sandbox.kubeconfig`, `chmod 600 ~/.kube/sandbox.kubeconfig`, `kubectl config use-context kind-lab`, then `kubectl config delete-context /api-<cluster>-p1-openshiftapps-com:6443/<your-user>`, `kubectl config delete-cluster api-<cluster>-p1-openshiftapps-com:6443`, `kubectl config delete-user <your-user>/api-<cluster>-p1-openshiftapps-com:6443` |
+| `oc login` ends with `Using project "".` | the Sandbox gives you three projects, so none is picked | `oc project "$(oc whoami)-dev"` (4.1) |
+| `oc new-project`: forbidden | the Sandbox allows only your own project | that's the point of 4.2; carry on |
+| `oc start-build`: `no such file Containerfile` | the patch in 4.3 didn't apply | `oc get bc web -o yaml \| grep -i dockerfilePath` |
+| After `unset KUBECONFIG`, kind and OKE are back but the Sandbox is gone | expected: the Sandbox lives in `~/.kube/sandbox.kubeconfig` | `export KUBECONFIG=$HOME/.kube/sandbox.kubeconfig` again |
+| Break-fix on **kind**: `ImagePullBackOff` for `localhost/web:1.0` | the kind cluster was recreated (`lab cluster`) after M2, so the image is gone from the nodes | load it again (Before you start) |
+| Break-fix: still `ImagePullBackOff` with the OCIR image | no `imagePullSecrets`, or `ocir-pull` missing | `kubectl --context oke get secret ocir-pull`; M2 9.5 |

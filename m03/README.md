@@ -130,7 +130,7 @@ for i in $(seq 40); do curl -s -o /dev/null -w '%{http_code}\n' --max-time 1 loc
      39 200
 ```
 
-New Pods get traffic only after `/readyz` answers 200, and the rollout waits for each new Pod to be ready before it removes an old one. The failures that remain (0 to 2) come from the other end: a Pod that is shutting down is still in the Service for a moment. M5 fixes that with graceful shutdown and `preStop`.
+New Pods get traffic only after `/readyz` answers 200, and the rollout waits for each new Pod to be ready before it removes an old one. The failures that remain (0 to 2) come from the other end: a Pod that is shutting down is still in the Service for a moment. M4 fixes that with graceful shutdown and `preStop`.
 
 **What does `/readyz` check?** The app's own port and Redis. Find out what that costs:
 
@@ -207,7 +207,7 @@ Probes can also be `exec` (run a command in the container), `tcpSocket` (is the 
 *In the story:* the second complaint: one noisy app starves the rest. Every Pod states what it needs and where its limit is.
 
 > **On OKE:**
-> - 2.1: pick a node with `kubectl get nodes`, then `kubectl describe node <name>`. OKE nodes are real VMs, so you see that VM's own CPU and memory. The "Allocated resources" part lists every namespace's Pods and may be refused for you: that's RBAC (Module 12).
+> - 2.1: pick a node with `kubectl get nodes`, then `kubectl describe node <name>`. OKE nodes are real VMs, so you see that VM's own CPU and memory. The "Allocated resources" part lists every namespace's Pods and may be refused for you: that's RBAC (Module 13).
 > - 2.2: your namespace has a **LimitRange** (`kubectl describe limitrange lab-defaults`), so the Pod without `resources` gets default requests and limits and shows **Burstable**, not BestEffort. Exercise 3 explains why, on kind.
 > - 2.5: your namespace's quota allows 2 CPUs of requests, so the 6-CPU Pod is refused at once (`exceeded quota`) instead of staying `Pending`. Same idea, one step earlier: admission instead of the scheduler.
 > - If a Pod is refused with `exceeded quota ... pods`, delete the Exercise 1 web Deployment first.
@@ -382,13 +382,13 @@ kubectl -n storefront run probe -q --rm -i --restart=Never --image=docker.io/cur
   curl -s -m 3 web-nodeport.m3.svc.cluster.local/healthz; echo
 ```
 
-**Expected:** `{"status":"ok"}`. A namespace scopes **names**, quotas, defaults and RBAC, but by default the network is flat: any Pod reaches any Service as `<service>.<namespace>.svc.cluster.local`. NetworkPolicy (M12) adds walls.
+**Expected:** `{"status":"ok"}`. A namespace scopes **names**, quotas, defaults and RBAC, but by default the network is flat: any Pod reaches any Service as `<service>.<namespace>.svc.cluster.local`. NetworkPolicy (M13) adds walls.
 
 | Object | Scope | What it does |
 |---|---|---|
 | ResourceQuota | namespace total | caps the sum of requests/limits, object counts (pods, services, NodePorts, PVCs ...) |
 | LimitRange | each container/Pod | fills in missing requests/limits, enforces min/max per container |
-| PriorityClass | cluster | who gets scheduled (and preempts) first: M6 |
+| PriorityClass | cluster | who gets scheduled (and preempts) first: M5 |
 
 A quota on `requests.memory` with **no** LimitRange makes every Pod without a memory request fail with `must specify requests.memory`. That's one reason quotas and LimitRanges usually come together.
 

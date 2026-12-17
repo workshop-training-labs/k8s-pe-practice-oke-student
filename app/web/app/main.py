@@ -13,12 +13,12 @@ Teaching hooks for M3 (off unless you use them; they only affect this one Pod):
   * POST /chaos/alloc?mb=N          allocate and hold N MiB more memory (hits a memory limit)
   * POST /chaos/burn?seconds=N      keep one CPU busy for N seconds (hits a CPU limit)
 
-Observability and release hooks (M07, M10; off unless set, so no other module changes):
-  * METRICS=on                      GET /metrics in Prometheus format (pull, M07 Ex 2)
-  * OTEL_EXPORTER_OTLP_ENDPOINT=... traces and metrics over OTLP/HTTP (push, M07 Ex 5);
+Observability and release hooks (M06, M11; off unless set, so no other module changes):
+  * METRICS=on                      GET /metrics in Prometheus format (pull, M06 Ex 2)
+  * OTEL_EXPORTER_OTLP_ENDPOINT=... traces and metrics over OTLP/HTTP (push, M06 Ex 5);
                                     OTEL_SERVICE_NAME names the service
   * ERROR_RATE=0.2                  that share of / and /api/info answers 500 (web:1.2 is
-                                    built with 0.2: the bad release M10 rolls back)
+                                    built with 0.2: the bad release M11 rolls back)
 """
 import html
 import os
@@ -64,7 +64,7 @@ ERROR_RATE = min(max(float(os.getenv("ERROR_RATE", "0") or 0), 0.0), 1.0)
 METRICS = os.getenv("METRICS", "off").lower() in ("on", "true", "1", "yes")
 OTEL = bool(os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT"))
 
-# --- M07: Prometheus /metrics (pull) --------------------------------------------
+# --- M06: Prometheus /metrics (pull) --------------------------------------------
 if METRICS:
     from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
     REQUESTS = Counter("http_requests_total", "HTTP requests", ["method", "route", "status"])
@@ -85,7 +85,7 @@ if METRICS:
     def metrics():
         return PlainTextResponse(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
-# --- M07: OpenTelemetry over OTLP/HTTP (push) -------------------------------------
+# --- M06: OpenTelemetry over OTLP/HTTP (push) -------------------------------------
 if OTEL:
     from opentelemetry import metrics as otel_metrics, trace
     from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
@@ -167,7 +167,7 @@ def info(hits=None, error=None):
 
 
 def injected_error():
-    """M10: a bad release. True for about ERROR_RATE of the calls."""
+    """M11: a bad release. True for about ERROR_RATE of the calls."""
     return ERROR_RATE > 0 and random.random() < ERROR_RATE
 
 
@@ -201,7 +201,7 @@ main{{padding:16px 32px}} td{{padding:2px 16px 2px 0}} .err{{color:#c53030}}
 
 @app.get("/api/info", response_model=None)
 def api_info(delay: float = 0):
-    """?delay=2 answers 2 s late (max 10 s): a slow upstream for M10's timeouts."""
+    """?delay=2 answers 2 s late (max 10 s): a slow upstream for M11's timeouts."""
     if delay > 0:
         time.sleep(min(delay, 10.0))
     if injected_error():

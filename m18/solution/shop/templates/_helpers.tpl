@@ -7,7 +7,7 @@
 {{- end -}}
 {{- end -}}
 
-{{/* Labels on every object (the recommended app.kubernetes.io set from M5). */}}
+{{/* Labels on every object (the recommended app.kubernetes.io set from M4). */}}
 {{- define "shop.labels" -}}
 app.kubernetes.io/name: {{ .Chart.Name }}
 app.kubernetes.io/instance: {{ .Release.Name }}

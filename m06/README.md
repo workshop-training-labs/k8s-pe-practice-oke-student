@@ -1,485 +1,466 @@
-# M6 · Scheduling: affinity, topology spread, taints, DaemonSets and static Pods
+# M6 · Helm basics, the metrics pipeline and the Horizontal Pod Autoscaler
 
-Outline topics 2.4 to 2.7. You steer Pods onto (and away from) nodes and zones, dedicate a node with a taint, run an agent on every node, start a Pod with no API server involved, and watch a high-priority Pod push a low-priority one off a full node.
+Outline topics 2.8 and 2.9. You take apart the Helm release you installed in M1, follow a CPU number from the kubelet to `kubectl top`, then let an HPA scale the web tier up under load and back down when it stops.
 
-> **Ticket KG-106** · from: finance and the data team
+> **Ticket KG-106** · from: the storefront team lead
 >
-> "The nightly reports job slows the shop down. Give it its own node, and keep the shop spread out so one node can't take it down."
+> "Black Friday is in two weeks. Last year the shop fell over at 9 a.m. We need it to grow with the traffic and shrink at night, without someone watching it."
 >
-> **Done when:** Pods land where you decide: spread, kept apart, on a dedicated node, or on every node (Exercises 1-7).
+> **Done when:** the web tier scales out under load and back in when it stops (Exercise 4).
 
-**Time:** about 1 hour 45 minutes.
+**Time:** about 1 hour 30 minutes.
 
 Key terms: [GLOSSARY.md#m06](../GLOSSARY.md#m06)
 
-**You need:** the kind cluster from M1 (its three workers carry zone labels `zone-a`, `zone-b`, `zone-c`). No catch-up script: this module uses only pre-pulled images.
+**You need:** the baseline (kind cluster, Metrics Server from M1, `localhost/web:1.0` in kind). Behind? `lab start m06`.
+
+All outputs below are real: a lab VM with a fresh kind cluster, 3 December 2026. Names with random suffixes and timestamps will differ on yours.
 
 ## Before you start
 
-**Starting state:** kind cluster `lab` with 4 Ready nodes.
+**Starting state:** kind cluster `lab`, Metrics Server installed with Helm in `kube-system`, `localhost/web:1.0` loaded.
 
 ```bash
 lab status
-kubectl get nodes -L topology.kubernetes.io/zone
+helm list -n kube-system
+kubectl top nodes
 cp -r ~/lab/course/m06 ~/lab/work/ && cd ~/lab/work/m06
 ```
 
 **Expected:**
 
 ```
-NAME                STATUS   ROLES           AGE     VERSION   ZONE
-lab-control-plane   Ready    control-plane   4m11s   v1.36.4
-lab-worker          Ready    <none>          4m2s    v1.36.4   zone-a
-lab-worker2         Ready    <none>          4m2s    v1.36.4   zone-b
-lab-worker3         Ready    <none>          4m2s    v1.36.4   zone-c
+NAME          	NAMESPACE  	REVISION	UPDATED                    	STATUS  	CHART                	APP VERSION
+metrics-server	kube-system	1       	2026-12-03 20:27:29 +0530 IST	deployed	metrics-server-3.14.0	0.9.0
+NAME                CPU(cores)   CPU(%)   MEMORY(bytes)   MEMORY(%)
+lab-control-plane   61m          1%       779Mi           2%
+lab-worker          10m          0%       234Mi           0%
+lab-worker2         13m          0%       261Mi           0%
+lab-worker3         9m           0%       231Mi           0%
 ```
 
-**Reading a scheduling failure.** Several steps below leave a Pod `Pending` on purpose. To see why, describe **one** Pending Pod (with `-l`, `kubectl describe` shows no events when it matches several Pods):
+`REVISION` may be higher if you upgraded the release since M1; that's fine as long as `STATUS` is `deployed`.
 
-```bash
-POD=$(kubectl get pods -l app=<name> --field-selector=status.phase=Pending -o name | head -1)
-kubectl describe $POD | tail -1
-```
-
-Avoid `kubectl get events … | tail -1` here: events stay for an hour, so the last line may be from an earlier exercise.
-
-**How the scheduler decides.** For every Pending Pod: **filter** the nodes that can't run it (resources, taints, node selectors, required affinity, spread constraints), then **score** the rest (preferred affinity, spreading, image locality, balance) and bind the Pod to the best one. Everything in this module is an input to one of those two steps.
-
-> **Your track in this module:** Exercise 1: your track · Exercise 2: your track · Exercise 3: your track · Exercise 4: **kind** · Exercise 5: your track · Exercise 6: **kind** · Exercise 7: **kind** · Break-fix challenge: **kind**.
+> **Your track in this module:** Exercise 1: **kind** · Exercise 2: your track · Exercise 3: your track · Exercise 4: your track · Break-fix challenge: **kind**.
 > OKE track: exercises marked **kind** run in context `kind-lab` (`kubectl config use-context kind-lab`); switch back with `kubectl config use-context oke`. Your prompt shows the context.
 
-## Exercise 1: Node selectors and node affinity (2.4)
+## Exercise 1: What a Helm release really is (2.8)
 
-**Where:** your track (kind or OKE)
+**Where:** kind, whatever your track
 
-*In the story:* the data team wants its jobs in the zone next to its data. Steer Pods onto the nodes you choose.
+*In the story:* the platform installs most shared tools with Helm. Before Black Friday, know what a Helm release really is.
 
-> **On OKE:**
-> - Hyderabad has one availability domain, so every OKE node has the same `topology.kubernetes.io/zone`. The unit OCI spreads VMs over inside it is the **fault domain** (label `oci.oraclecloud.com/fault-domain`, see Module 4). Apply the manifest with fault domains instead of zones:
->
->   ```bash
->   kubectl get nodes -L oci.oraclecloud.com/fault-domain
->   sed -e 's#topology.kubernetes.io/zone#oci.oraclecloud.com/fault-domain#g' -e 's/zone-a/FAULT-DOMAIN-1/g' -e 's/zone-b/FAULT-DOMAIN-2/g' 01-affinity.yaml | oke-yaml - | kubectl apply -f -
->   ```
->
->   **Expected:** all 4 Pods on the node(s) in `FAULT-DOMAIN-2`.
-> - The two `kubectl label node` lines are kind only (the nodes are shared): read them, and see on kind what they show.
-
-**1.1 Required and preferred.**
+**1.1 Chart, values, release.**
 
 ```bash
-cat 01-affinity.yaml
-kubectl apply -f 01-affinity.yaml
-kubectl get pods -l app=affine -o wide
+ls ~/lab/charts/
+helm show chart ~/lab/charts/metrics-server-*.tgz | grep -E '^(name|version|appVersion|type):'
+helm show values ~/lab/charts/metrics-server-*.tgz | less       # every setting the chart offers; q to quit
+helm get values metrics-server -n kube-system                    # only what YOU set
+helm get values metrics-server -n kube-system --all | head -20   # the merged result
 ```
 
-**Expected:** all 4 Pods on `lab-worker2`:
+**Expected (shortened):**
 
 ```
-affine-6cb54c99d8-2d7q8   1/1   Running   …   lab-worker2
-affine-6cb54c99d8-4bmjd   1/1   Running   …   lab-worker2
-affine-6cb54c99d8-n84d4   1/1   Running   …   lab-worker2
-affine-6cb54c99d8-ws7jt   1/1   Running   …   lab-worker2
+appVersion: 0.9.0
+name: metrics-server
+type: application
+version: 3.14.0
+USER-SUPPLIED VALUES:
+args:
+- --kubelet-insecure-tls
+COMPUTED VALUES:
+addonResizer:
+  enabled: false
+…
 ```
 
-`lab-worker3` (zone-c) is filtered out by the **required** rule. Between `lab-worker` and `lab-worker2`, the **preferred** rule adds 80 points to zone-b, which outweighs the scheduler's wish to balance four tiny Pods. A preference is not a spread: if you want both zones used, that's topology spread (Exercise 3).
+A **chart** is a package of templates plus default values. `version` is the chart's version, `appVersion` the version of the software inside it. A **release** is one installation of a chart into a namespace, with a name. Your M1 command set one value (`args={--kubelet-insecure-tls}`); everything else comes from the chart's defaults.
 
-**1.2 Ask for something that doesn't exist.**
+**1.2 What Helm sent to the API server.**
 
 ```bash
-kubectl patch deploy affine --type=json -p '[{"op":"replace","path":"/spec/template/spec/affinity/nodeAffinity/requiredDuringSchedulingIgnoredDuringExecution/nodeSelectorTerms/0/matchExpressions/0/values","value":["zone-x"]}]'
-kubectl get pods -l app=affine
-POD=$(kubectl get pods -l app=affine --field-selector=status.phase=Pending -o name | head -1)
-kubectl describe $POD | tail -1
-```
-
-**Expected:** two new Pods `Pending` and three old ones still `Running`: with 4 replicas, the default 25% `maxSurge` and `maxUnavailable` let the rollout add one and remove one, then it stops.
-
-```
-  Warning  FailedScheduling  5s    default-scheduler  0/4 nodes are available: 1 node(s) had untolerated taint(s), 3 node(s) didn't match Pod's node affinity/selector. no new claims to deallocate, preemption: 0/4 nodes are available: 4 Preemption is not helpful for scheduling.
-```
-
-Read it as the scheduler's filter report: every node is accounted for. The one with the taint is the control plane (Exercise 4.1). Kubernetes 1.36 no longer names the taint in this message.
-
-**1.3 IgnoredDuringExecution.**
-
-```bash
-kubectl rollout undo deploy/affine && kubectl rollout status deploy/affine
-kubectl label node lab-worker2 topology.kubernetes.io/zone=zone-x --overwrite
-kubectl get pods -l app=affine -o wide          # nothing moves: still 4 on lab-worker2
-kubectl label node lab-worker2 topology.kubernetes.io/zone=zone-b --overwrite
-kubectl delete -f 01-affinity.yaml
-```
-
-**Why it matters:** affinity is checked only at scheduling time. Relabelling a node doesn't evict anything; a Pod that no longer "belongs" stays until something else (a rollout, a drain, the descheduler) moves it.
-
-## Exercise 2: Pod affinity and anti-affinity (2.4)
-
-**Where:** your track (kind or OKE)
-
-*In the story:* the shop's replicas must not share a node, and each one wants its cache next to it.
-
-> **On OKE:** `oke-yaml 02-anti-affinity.yaml | kubectl apply -f -`. The anti-affinity counts only Pods in your namespace, so other students don't get in your way. The cap in 2.2 is the number of OKE worker nodes (`kubectl get nodes`): with more than 3 nodes, the fourth Pod runs.
-
-**2.1 One per node, and a cache next to each.**
-
-```bash
-kubectl apply -f 02-anti-affinity.yaml
-kubectl get pods -l 'app in (spread-hard,sidecache)' -o wide --sort-by=.spec.nodeName
+helm get manifest metrics-server -n kube-system | grep -E '^kind:' | sort | uniq -c
+kubectl get secret -n kube-system -l owner=helm
+helm history metrics-server -n kube-system
 ```
 
 **Expected:**
 
 ```
-sidecache-848f654475-trpsf    Running   lab-worker
-spread-hard-95b488494-25htx   Running   lab-worker
-sidecache-848f654475-f5rtk    Running   lab-worker2
-spread-hard-95b488494-6tr6g   Running   lab-worker2
-sidecache-848f654475-7wvzd    Running   lab-worker3
-spread-hard-95b488494-v8fb7   Running   lab-worker3
+      1 kind: APIService
+      2 kind: ClusterRole
+      2 kind: ClusterRoleBinding
+      1 kind: Deployment
+      1 kind: RoleBinding
+      1 kind: Service
+      1 kind: ServiceAccount
+NAME                                   TYPE                 DATA   AGE
+sh.helm.release.v1.metrics-server.v1   helm.sh/release.v1   1      78m
+REVISION	UPDATED                 	STATUS  	CHART                	APP VERSION	DESCRIPTION
+1       	Thu Dec  3 20:27:29 2026	deployed	metrics-server-3.14.0	0.9.0      	Install complete
 ```
 
-Three `spread-hard` Pods, one on each worker. Three `sidecache` Pods, one beside each `spread-hard` Pod (required affinity on `kubernetes.io/hostname`), spread out by their own preferred anti-affinity.
+Nine objects, and one Secret. Helm keeps each revision's rendered manifest and values in a Secret of type `helm.sh/release.v1`, compressed, in the release's namespace. That's the whole "Helm database": no server side, nothing outside the cluster.
 
-**2.2 Scale past the topology.**
+**1.2b Look inside the release Secret.** Helm stores the release as JSON, gzips it and base64-encodes it into the Secret's `release` field; Kubernetes base64-encodes every Secret value once more. So: decode twice, then gunzip.
 
 ```bash
-kubectl scale deploy spread-hard --replicas=4
-kubectl get pods -l app=spread-hard
-POD=$(kubectl get pods -l app=spread-hard --field-selector=status.phase=Pending -o name | head -1)
-kubectl describe $POD | tail -1
+REL=$(kubectl get secret -n kube-system sh.helm.release.v1.metrics-server.v1 -o jsonpath='{.data.release}' | base64 -d | base64 -d | gunzip)
+echo "$REL" | jq -c 'keys'                                 # what one revision holds
+echo "$REL" | jq -r '.chart.templates[].name' | head -5     # the chart itself: its template files
+echo "$REL" | jq -r '.chart.templates[] | select(.name=="templates/deployment.yaml") | .data' | base64 -d | sed -n 11,13p
+echo "$REL" | jq -r '.manifest' | awk '/^kind: Deployment/{d=1} d && /^spec:/{print; getline; print; exit}'   # the same lines, rendered
+echo "$REL" | jq -c '{chart_default_replicas: .chart.values.replicas, you_set: .config}'
 ```
 
-**Expected:** the fourth Pod stays `Pending`:
+**Expected:**
 
 ```
-… 0/4 nodes are available: 1 node(s) had untolerated taint(s), 3 node(s) didn't match pod anti-affinity rules. … 3 No preemption victims found for incoming pod.
+["apply_method","chart","config","info","manifest","name","namespace","version"]
+templates/NOTES.txt
+templates/_helpers.tpl
+templates/apiservice.yaml
+templates/certificate.yaml
+templates/clusterrole-aggregated-reader.yaml
+spec:
+  replicas: {{ .Values.replicas }}
+  {{- if not (has (quote .Values.revisionHistoryLimit) (list "" (quote ""))) }}
+spec:
+  replicas: 1
+{"chart_default_replicas":1,"you_set":{"args":["--kubelet-insecure-tls"]}}
 ```
- A **required** anti-affinity on hostname caps replicas at the number of nodes. That is right for a quorum (etcd, ZooKeeper) and wrong for a stateless web tier, which is what topology spread is for.
+
+The template list may be in a different order on yours. `apply_method` is new in Helm 4 (`ssa` = server-side apply, the Helm 4 default; Helm 3 has no such key). One revision holds:
+
+| Key | What it is | Same as |
+|---|---|---|
+| `chart` | the whole chart, unpacked: `Chart.yaml` (`metadata`), default values (`values`), every template **before** rendering, other files | the `.tgz` contents |
+| `config` | only the values you supplied | `helm get values` |
+| `manifest` | the YAML Helm sent, **after** rendering | `helm get manifest` |
+| `info` | status, timestamps, description, the chart's notes | `helm status` |
+
+**Why it matters:** this is how `helm get` and `helm rollback` work with no server and no `.tgz`: everything is in the cluster. It's also why the Secret type matters: values often hold passwords, and anyone allowed to `get secrets` in the namespace can read every value ever set on the release, in plain text after these three steps. Each revision is a full copy, so long histories cost etcd space (`--history-max`, default 10).
+
+**1.3 Upgrade, then roll back.** Predict first: how long does each take?
 
 ```bash
-kubectl delete -f 02-anti-affinity.yaml
+time helm upgrade metrics-server ~/lab/charts/metrics-server-*.tgz -n kube-system \
+  --reuse-values --set replicas=2 --wait
+kubectl -n kube-system get deploy metrics-server
+time helm rollback metrics-server 1 -n kube-system --wait
+helm history metrics-server -n kube-system
+kubectl -n kube-system get deploy metrics-server
 ```
 
-## Exercise 3: Topology spread constraints (2.4)
+**Expected:**
+
+```
+Release "metrics-server" has been upgraded. Happy Helming!
+…
+REVISION: 2
+real	0m21s
+NAME             READY   UP-TO-DATE   AVAILABLE   AGE
+metrics-server   2/2     2            2           78m
+Rollback was a success! Happy Helming!
+real	0m1s
+REVISION	UPDATED                 	STATUS    	CHART                	APP VERSION	DESCRIPTION
+1       	Thu Dec  3 20:27:29 2026	superseded	metrics-server-3.14.0	0.9.0      	Install complete
+2       	Thu Dec  3 21:45:42 2026	superseded	metrics-server-3.14.0	0.9.0      	Upgrade complete
+3       	Thu Dec  3 21:46:03 2026	deployed  	metrics-server-3.14.0	0.9.0      	Rollback to 1
+NAME             READY   UP-TO-DATE   AVAILABLE   AGE
+metrics-server   1/1     1            1           78m
+```
+
+The upgrade waited 21 s for the second Pod to become Ready; the rollback only had to remove one, so it took 1 s. A rollback is a **new revision** (3, "Rollback to 1"): history is never rewritten, and there is now a third Secret.
+
+**Why `--reuse-values`?** Without it, `helm upgrade` starts again from the chart's defaults plus only the `--set` you typed now, and silently drops `--kubelet-insecure-tls`. Metrics Server would then fail on kind's self-signed kubelet certificates and `kubectl top` would stop working. In real pipelines, keep values in a file in Git and always pass `-f values.yaml`.
+
+**1.4 Render without installing.**
+
+```bash
+helm template ms ~/lab/charts/metrics-server-*.tgz --set replicas=3 | grep -A2 'kind: Deployment'
+helm upgrade metrics-server ~/lab/charts/metrics-server-*.tgz -n kube-system \
+  --reuse-values --set replicas=2 --dry-run=server | head -9
+helm history metrics-server -n kube-system | tail -1
+```
+
+**Expected:**
+
+```
+kind: Deployment
+metadata:
+  name: ms-metrics-server
+Release "metrics-server" has been upgraded. Happy Helming!
+NAME: metrics-server
+LAST DEPLOYED: Thu Dec  3 21:46:04 2026
+NAMESPACE: kube-system
+STATUS: pending-upgrade
+REVISION: 4
+DESCRIPTION: Dry run complete
+…
+3       	Thu Dec  3 21:46:03 2026	deployed  	metrics-server-3.14.0	0.9.0      	Rollback to 1
+```
+
+`helm template` renders locally and never talks to the cluster (the release name `ms` shows up in the object names). `--dry-run=server` renders, sends everything to the API server for validation, and saves nothing. Don't be misled by its "has been upgraded", `pending-upgrade` and `REVISION: 4`: that's the release it *would* create. The history still ends at revision 3. M18 writes a chart of your own.
+
+## Exercise 2: Where `kubectl top` numbers come from (2.9)
 
 **Where:** your track (kind or OKE)
 
-*In the story:* one node or one zone going down must not take the whole shop with it.
+*In the story:* the autoscaler decides on these numbers. Know where they come from and how old they are.
 
-> **On OKE:** spread over fault domains instead of zones, as in Exercise 1:
+> **On OKE:** `kubectl top nodes` and `kubectl top pods` work on OKE. The raw call through `/api/v1/nodes/<node>/proxy/` is refused: talking to a node's kubelet is a cluster-admin right. Use `kubectl get --raw /apis/metrics.k8s.io/v1beta1/nodes` instead, which is the Metrics Server's own answer. `kubectl top pods -A` shows OKE's own add-ons in `kube-system` (no API server or etcd: Oracle runs those).
+
+```bash
+kubectl get apiservice v1beta1.metrics.k8s.io
+kubectl get --raw /apis/metrics.k8s.io/v1beta1/nodes | jq -c '.items[] | {node: .metadata.name, cpu: .usage.cpu, mem: .usage.memory}'
+kubectl get --raw "/api/v1/nodes/lab-worker/proxy/metrics/resource" | grep -E '^(node_cpu|node_memory)'
+kubectl top pods -A --sort-by=cpu | head -6
+```
+
+**Expected:**
+
+```
+NAME                     SERVICE                      AVAILABLE   AGE
+v1beta1.metrics.k8s.io   kube-system/metrics-server   True        78m
+{"node":"lab-control-plane","cpu":"62580919n","mem":"810316Ki"}
+{"node":"lab-worker","cpu":"9615992n","mem":"238316Ki"}
+{"node":"lab-worker2","cpu":"12436950n","mem":"267816Ki"}
+{"node":"lab-worker3","cpu":"12300089n","mem":"264136Ki"}
+node_cpu_usage_seconds_total 233.725843 1796314571763
+node_memory_working_set_bytes 2.44350976e+08 1796314571763
+NAMESPACE     NAME                                        CPU(cores)   MEMORY(bytes)
+kube-system   kube-apiserver-lab-control-plane            15m          256Mi
+kube-system   etcd-lab-control-plane                      12m          61Mi
+kube-system   kube-controller-manager-lab-control-plane   11m          82Mi
+kube-system   kube-scheduler-lab-control-plane            4m           25Mi
+kube-system   metrics-server-55c6b8755f-zqdpt             2m           24Mi
+```
+
+The raw API gives the same numbers `kubectl top` rounds: `9615992n` nanocores is `10m`, `238316Ki` is `232Mi`. The kubelet itself only has a **cumulative counter** (233.7 CPU-seconds since the node started) plus a timestamp; Metrics Server turns two samples into a rate.
+
+The pipeline: the **kubelet** measures containers (through containerd and cgroups) and exposes `/metrics/resource`; **Metrics Server** scrapes every kubelet every 15 s, keeps only the latest value in memory and serves it as the **`metrics.k8s.io` API** through the aggregation layer (that's the `APIService` object from 1.2). `kubectl top`, the HPA and the VPA all read that API. There is no history: for graphs you need Prometheus.
+
+## Exercise 3: Run the web tier with resource requests
+
+**Where:** your track (kind or OKE)
+
+*In the story:* give the storefront an honest CPU request: the autoscaler counts in percent of it.
+
+> **On OKE:** `oke-yaml 01-web.yaml | kubectl apply -f -`. For the `curl`, run `kubectl port-forward svc/web-nodeport 8081:80 &` and use `localhost:8081` (stop it with `kill %1` after Exercise 3).
+
+```bash
+kubectl apply -f 01-web.yaml
+kubectl rollout status deploy/web
+curl -s localhost:30080/healthz; echo
+kubectl top pod -l app=web           # again after a minute
+```
+
+**Expected:**
+
+```
+deployment.apps/web created
+service/web-nodeport created
+deployment "web" successfully rolled out
+{"status":"ok"}
+NAME                  CPU(cores)   MEMORY(bytes)
+web-f8876446b-6st9n   60m          39Mi
+```
+
+The first sample includes start-up; a minute later the idle Pod uses `2m`. The CPU request is 50m: that's what "100%" means to the HPA, so the idle Pod is at 4%.
+
+## Exercise 4: Autoscale on CPU (2.9)
+
+**Where:** your track (kind or OKE)
+
+*In the story:* the Black Friday rehearsal.
+
+> **On OKE:** generate the load inside the cluster: a port-forward reaches only one Pod, so new replicas would get no traffic. Instead of `ab` in terminal B, run:
 >
 > ```bash
-> sed 's#topology.kubernetes.io/zone#oci.oraclecloud.com/fault-domain#' 03-spread.yaml | oke-yaml - | kubectl apply -f -
+> kubectl run load --rm -i --restart=Never --image=$(oke-yaml --image docker.io/curlimages/curl:latest) -- \
+>   sh -c 'timeout 180 sh -c "while true; do for i in \$(seq 20); do curl -s -o /dev/null web-nodeport/healthz & done; wait; done"; true'
 > ```
 >
-> The `cordon` step is kind only. On a real cloud cluster a failed fault domain does the same thing to your Pods.
+> The shape is the same (scale out under load, back in 60 s after it stops), but the replica count may differ from the kind numbers: OKE nodes are bigger, and the load is lighter than `ab`.
+
+**4.1 Create the HPA.**
 
 ```bash
-cat 03-spread.yaml
-kubectl apply -f 03-spread.yaml && kubectl rollout status deploy/spread
-kubectl get pods -l app=spread -o wide --no-headers | awk '{print $7}' | sort | uniq -c
-kubectl scale deploy spread --replicas=7 && kubectl rollout status deploy/spread
-kubectl get pods -l app=spread -o wide --no-headers | awk '{print $7}' | sort | uniq -c
+cat 02-hpa.yaml
+kubectl apply -f 02-hpa.yaml
+kubectl get hpa web
+sleep 30; kubectl get hpa web
 ```
 
 **Expected:**
 
 ```
-      2 lab-worker
-      2 lab-worker2
-      2 lab-worker3
-…
-      3 lab-worker
-      2 lab-worker2
-      2 lab-worker3
+NAME   REFERENCE        TARGETS              MINPODS   MAXPODS   REPLICAS   AGE
+web    Deployment/web   cpu: <unknown>/60%   1         6         0          0s
+NAME   REFERENCE        TARGETS       MINPODS   MAXPODS   REPLICAS   AGE
+web    Deployment/web   cpu: 4%/60%   1         6         1          30s
 ```
 
-2/2/2 across the three workers, then 3/2/2 after scaling to 7: the skew between the fullest and emptiest zone never exceeds 1.
+`<unknown>` for the first 15-30 s is normal: the HPA controller hasn't run yet.
 
-**3.1 Lose a zone.** Cordon a worker that has only 2 Pods (which worker got the 7th Pod depends on the scheduler, so pick it from the count above), then scale up:
+**4.2 Load it.** Use two terminals. Predict first: how many replicas, and how fast?
 
 ```bash
-NODE=$(kubectl get pods -l app=spread -o wide --no-headers | awk '{print $7}' | sort | uniq -c | sort -n | awk 'NR==1{print $2}')
-echo $NODE
-kubectl cordon $NODE
-kubectl scale deploy spread --replicas=9
-kubectl get pods -l app=spread -o wide | grep -c Pending
-POD=$(kubectl get pods -l app=spread --field-selector=status.phase=Pending -o name | head -1)
-kubectl describe $POD | tail -1
-kubectl uncordon $NODE
-kubectl get pods -l app=spread -o wide --no-headers | awk '{print $7}' | sort | uniq -c
+# terminal A
+kubectl get hpa web -w
+# terminal B: 20 parallel clients for 3 minutes
+ab -t 180 -n 10000000 -c 20 http://127.0.0.1:30080/healthz
 ```
 
-**Expected:** one Pod stays `Pending` (the two open zones now have 3 each, the cordoned zone 2):
+**Expected** (terminal A, one line every 15 s; the `t=` column is seconds since `ab` started):
 
 ```
-… 0/4 nodes are available: 1 node(s) had untolerated taint(s), 1 node(s) were unschedulable, 2 node(s) didn't match pod topology spread constraints. …
+t=0s    cpu: 4%/60%      1
+t=30s   cpu: 230%/60%    1
+t=45s   cpu: 1000%/60%   3
+t=60s   cpu: 958%/60%    5
+t=75s   cpu: 742%/60%    6
+t=120s  cpu: 427%/60%    6
+t=181s  cpu: 421%/60%    6
 ```
 
-One more Pod in an open zone would make the skew 2, and the zone constraint is `DoNotSchedule`. After `uncordon` the Pending Pod lands on `$NODE` within seconds and the count is 3/3/3.
+and in terminal B:
 
-**Why it matters:** `DoNotSchedule` protects you against "everything ended up in one zone" but can block scaling during a zone outage; `ScheduleAnyway` keeps scaling and only prefers balance. On OKE the zone label is the availability or fault domain, so the same YAML spreads across real failure domains. `minDomains: 3` makes the scheduler count zones that have no Pod yet.
-
-```bash
-kubectl delete -f 03-spread.yaml
+```
+Time taken for tests:   180.001 seconds
+Complete requests:      254298
+Failed requests:        0
+Requests per second:    1412.76 [#/sec] (mean)
 ```
 
-## Exercise 4: Taints and tolerations (2.5)
+The controller runs every 15 s and computes `desired = ceil(current × actual / target)`. With 1 Pod at 1000%: `ceil(1 × 1000/60) = 17`. Two limits apply: `maxReplicas: 6`, and the `scaleUp` policy that allows at most +2 Pods every 15 s. So 1, 3, 5, 6 in 45 seconds.
 
-**Where:** kind, whatever your track
+Why exactly 1000%? The CPU **limit** is 500m, which is 10 × the 50m request: one Pod can't measure more. Why still over 400% at 6 replicas? The VM itself is now the bottleneck (`ab` and six Pods share its cores), and the HPA can't add a seventh. On OKE, that's when the cluster autoscaler adds a node.
 
-*In the story:* finance's nightly reports job gets a node of its own, and nothing else may land there.
-
-**4.1 What's already tainted.**
-
-```bash
-kubectl get nodes -o custom-columns=NAME:.metadata.name,TAINTS:.spec.taints
-```
+**4.3 Watch it scale down.** Leave terminal A running after `ab` finishes.
 
 **Expected:**
 
 ```
-NAME                TAINTS
-lab-control-plane   [map[effect:NoSchedule key:node-role.kubernetes.io/control-plane]]
-lab-worker          <none>
-lab-worker2         <none>
-lab-worker3         <none>
+t=226s  cpu: 126%/60%    6
+t=241s  cpu: 4%/60%      6
+t=286s  cpu: 4%/60%      6
+t=301s  cpu: 4%/60%      3
+t=331s  cpu: 4%/60%      1
 ```
 
-Only the control plane is tainted. That is why none of your Pods has ever landed there, and it's the "1 node(s) had untolerated taint(s)" in every scheduling message so far.
-
-**4.2 Dedicate a node.**
+CPU is back at 4% within a minute of `ab` stopping, but the replicas stay at 6 for another 60 s (`stabilizationWindowSeconds: 60`), then halve: 6, 3, 1. The default window is **5 minutes**, which is why HPAs seem slow to scale down in real clusters: it prevents flapping when load comes in bursts.
 
 ```bash
-kubectl taint node lab-worker3 dedicated=batch:NoSchedule
-kubectl label node lab-worker3 dedicated=batch
-kubectl create deployment plain --image=docker.io/library/nginx:stable --replicas=6
-kubectl get pods -l app=plain -o wide --no-headers | awk '{print $7}' | sort | uniq -c
-kubectl apply -f 04-dedicated.yaml
-kubectl get pods -l app=batch -o wide
+kubectl describe hpa web | sed -n '/Events/,$p'
 ```
 
-**Expected:** the 6 `plain` Pods use only `lab-worker` and `lab-worker2` (3 each). Both `batch` Pods run on `lab-worker3`.
-
-A **taint** keeps everything off unless it tolerates it; a **toleration** only *allows* a Pod onto the node, it doesn't attract it. Dedicating a node needs both: the toleration and a selector or affinity for the node's label. That is how OKE GPU or ARM node pools are reserved.
-
-**4.3 NoExecute: evict what's already running.**
-
-```bash
-kubectl get pods -o wide | grep lab-worker2 | head -3
-kubectl taint node lab-worker2 maintenance=now:NoExecute
-sleep 10; kubectl get pods -o wide | grep -c lab-worker2
-kubectl get pods -A -o wide | grep lab-worker2
-kubectl taint node lab-worker2 maintenance=now:NoExecute-
+```
+  Normal  SuccessfulRescale  6m41s  horizontal-pod-autoscaler  New size: 3; reason: cpu resource utilization (percentage of request) above target
+  Normal  SuccessfulRescale  6m26s  horizontal-pod-autoscaler  New size: 5; reason: cpu resource utilization (percentage of request) above target
+  Normal  SuccessfulRescale  6m11s  horizontal-pod-autoscaler  New size: 6; reason: cpu resource utilization (percentage of request) above target
+  Normal  SuccessfulRescale  2m26s  horizontal-pod-autoscaler  New size: 3; reason: All metrics below target
+  Normal  SuccessfulRescale  116s   horizontal-pod-autoscaler  New size: 1; reason: All metrics below target
 ```
 
-**Expected:** `0` of your Pods left on `lab-worker2` after 10 seconds (the `plain` Pods moved to `lab-worker`); only these remain:
+**4.4 What the HPA can't do.**
 
-```
-kube-system   kindnet-kdb7m      1/1   Running   0   5m18s   10.89.0.18   lab-worker2
-kube-system   kube-proxy-2c2dr   1/1   Running   0   5m18s   10.89.0.18   lab-worker2
-```
-
-kube-proxy and kindnet stay: their DaemonSets tolerate every taint (`operator: Exists`). The trailing `-` removes the taint.
-
-**Why it matters:** the node lifecycle controller uses exactly this mechanism: a NotReady node gets `node.kubernetes.io/not-ready:NoExecute`, and every Pod has a default toleration of 300 s for it. That is the 5-minute eviction delay you saw in M1. The `jq` line shows the two defaults on a Pod you never gave tolerations:
-
-```
-{"effect":"NoExecute","key":"node.kubernetes.io/not-ready","operator":"Exists","tolerationSeconds":300}
-{"effect":"NoExecute","key":"node.kubernetes.io/unreachable","operator":"Exists","tolerationSeconds":300}
-```
-
-```bash
-kubectl get pod -l app=plain -o jsonpath='{.items[0].spec.tolerations}' | jq -c '.[]'
-kubectl delete deploy plain
-kubectl delete -f 04-dedicated.yaml
-kubectl taint node lab-worker3 dedicated=batch:NoSchedule-
-kubectl label node lab-worker3 dedicated-
-```
-
-## Exercise 5: DaemonSets (2.6)
-
-**Where:** your track (kind or OKE)
-
-*In the story:* security wants an agent on every node, including nodes added later.
-
-> **On OKE:** `oke-yaml 05-daemonset.yaml | kubectl apply -f -`. A DaemonSet is an ordinary namespaced object, so you may run one: one agent per OKE worker (no control-plane nodes: Oracle runs those). Step 5.2 labels nodes, so it is kind only. On OKE, read it and compare: the platform team would label the node pool instead, so every new node gets the label.
-
-```bash
-kubectl apply -f 05-daemonset.yaml
-kubectl get ds node-agent
-kubectl get pods -l app=node-agent -o wide
-kubectl logs -l app=node-agent --prefix --tail=1
-```
-
-**Expected:**
-
-```
-NAME         DESIRED   CURRENT   READY   UP-TO-DATE   AVAILABLE   NODE SELECTOR   AGE
-node-agent   4         4         4       4            4           <none>          1s
-…
-[pod/node-agent-kb6hc/agent] 16:00:53 agent v1 on lab-worker: 2.43 5.31 2.83 12/922 15
-[pod/node-agent-n6xsl/agent] 16:00:53 agent v1 on lab-worker3: 2.43 5.31 2.83 4/942 14
-[pod/node-agent-vlwq8/agent] 16:00:53 agent v1 on lab-worker2: 2.43 5.31 2.83 13/941 15
-[pod/node-agent-xkdkb/agent] 16:00:53 agent v1 on lab-control-plane: 2.43 5.31 2.83 11/922 15
-```
-
-One Pod on each worker **and** on the control plane (the DaemonSet tolerates its taint). Each reads `/proc/loadavg` through a `hostPath` volume. On real nodes every line would differ; here all four are equal because kind nodes share your VM's kernel.
-
-**5.1 A rolling update, one node at a time.**
-
-```bash
-kubectl set env ds/node-agent VERSION=v2
-time kubectl rollout status ds/node-agent
-kubectl rollout history ds/node-agent
-kubectl logs -l app=node-agent --prefix --tail=1
-```
-
-**Expected:** the rollout takes about **2 minutes** (`real 2m3s` in our test), one node at a time (`maxUnavailable: 1`). Why so slow for four tiny Pods? The agent is `sh` running a loop as PID 1 without a SIGTERM handler: exactly the `deaf` Pod from M5. Each old Pod waits out the default 30-second grace period. Afterwards the log lines say `agent v2`.
-
-**5.2 Only some nodes.**
-
-```bash
-kubectl label node lab-worker lab-worker2 agent=yes
-kubectl patch ds node-agent -p '{"spec":{"template":{"spec":{"nodeSelector":{"agent":"yes"}}}}}'
-kubectl rollout status ds/node-agent
-kubectl get pods -l app=node-agent -o wide       # again after 30 s if some are still Terminating
-```
-
-**Expected:** after the rollout, only 2 agent Pods, on `lab-worker` and `lab-worker2`. The control-plane and `lab-worker3` Pods are removed, not moved; they show `Terminating` for up to 30 seconds first (the same SIGTERM story as 5.1).
-
-**Why it matters:** log shippers (Fluent Bit, M17), CNI plugins (kindnet, flannel on OKE), kube-proxy, CSI node plugins and monitoring agents are DaemonSets. Their Pods are created by the DaemonSet controller with a node already chosen, then pass through the scheduler for the usual checks.
-
-```bash
-kubectl delete -f 05-daemonset.yaml
-kubectl label node lab-worker lab-worker2 agent-
-```
-
-## Exercise 6: Static Pods (2.7)
-
-**Where:** kind, whatever your track
-
-*In the story:* how the cluster's own parts start before any API server exists. Good to know before you're on call for a cluster.
-
-A static Pod is a manifest file the **kubelet** runs on its own, without the API server. The control plane itself starts this way (M1).
-
-```bash
-podman exec lab-worker2 ls /etc/kubernetes/manifests          # empty on a worker
-podman cp 06-static-pod.yaml lab-worker2:/etc/kubernetes/manifests/static-web.yaml
-sleep 15; kubectl get pods -o wide | grep static-web
-```
-
-**Expected:** `ls` prints nothing (no static Pods on a worker), then:
-
-```
-static-web-lab-worker2   1/1     Running   0          15s   10.244.2.25   lab-worker2
-CONTAINER       IMAGE           CREATED          STATE     NAME    ATTEMPT   POD ID          POD
-a4b61251783a0   77a4afeb99e02   15 seconds ago   Running   nginx   0         5b243bc8de6dc   static-web-lab-worker2
-```
-
-The node name is appended: this is the **mirror Pod**, a read-only copy the kubelet publishes so you can see it.
-
-```bash
-kubectl delete pod static-web-lab-worker2
-sleep 5; kubectl get pods | grep static-web
-podman exec lab-worker2 crictl ps --name nginx
-podman exec lab-worker2 rm /etc/kubernetes/manifests/static-web.yaml
-sleep 15; kubectl get pods | grep static-web; podman exec lab-worker2 crictl ps --name nginx
-```
-
-**Expected:** after `kubectl delete`, the mirror Pod comes straight back (briefly `0/1 Pending` while the kubelet republishes it), and `crictl ps` shows the same container ID `a4b61251783a0`, still running: the container never stopped. After `rm`, `grep` finds nothing and `crictl ps` lists no nginx container. Only removing the file stops it.
-
-**Why it matters:** this is how kubeadm and kind run the API server, etcd, scheduler and controller manager. On OKE you never see them: the managed control plane is Oracle's.
-
-## Exercise 7: Priority and preemption (2.4)
-
-**Where:** kind, whatever your track
-
-*In the story:* when the cluster is full, the shop must win over the reports job.
-
-Fill `lab-worker3` with low-priority Pods, then ask for a high-priority one that doesn't fit.
-
-```bash
-CPU_M=$(kubectl get node lab-worker3 -o json | jq -r '.status.allocatable.cpu | if endswith("m") then rtrimstr("m")|tonumber else tonumber*1000 end')
-echo "lab-worker3 allocatable CPU: ${CPU_M}m"
-sed -e "s/LOW_CPU/$((CPU_M*40/100))m/" 07-priority.yaml > 07-priority.mine.yaml
-sed -e "s/HIGH_CPU/$((CPU_M*50/100))m/" 07-high.yaml > 07-high.mine.yaml
-grep cpu: 07-priority.mine.yaml 07-high.mine.yaml
-kubectl apply -f 07-priority.mine.yaml && kubectl rollout status deploy/low
-kubectl get pods -l app=low -o wide            # both low Pods Running on lab-worker3
-kubectl apply -f 07-high.mine.yaml
-kubectl get pod high -o wide -w                # Ctrl+C when Running (about 30 s)
-kubectl get events --field-selector reason=Preempted --sort-by=.lastTimestamp | tail -2
-kubectl get pods -l app=low -o wide
-```
-
-Apply `high` only after both `low` Pods run: if everything arrives together, `high` simply takes the free space first and there is nothing to preempt.
-
-**Expected:** `4000m` allocatable, `1600m` per `low` Pod (80% together) and `2000m` for `high`. `high` can't fit, so the scheduler preempts one `low` Pod:
-
-```
-LAST SEEN   TYPE     REASON      OBJECT                     MESSAGE
-20s         Normal   Preempted   pod/low-779f459969-2l4kc   Preempted by pod 373685ce-… on node lab-worker3
-```
-
-`high` stays `Pending` for about 30 seconds: preemption is a graceful eviction, and `sleep` as PID 1 ignores SIGTERM (M5), so the victim gets its full grace period. Then `high` runs. The evicted `low` Pod's replacement stays `Pending`: there's no room left for it.
-
-**Why it matters:** requests, not actual use, decide what fits (M3). Priority decides who gives way when the cluster is full. Kubernetes' own components run with `system-cluster-critical` and `system-node-critical` so your workloads can never preempt them.
-
-```bash
-kubectl delete -f 07-high.mine.yaml -f 07-priority.mine.yaml
-```
+| Question | Answer |
+|---|---|
+| Scale on memory? | Yes (`name: memory`), but most runtimes don't give memory back, so it rarely scales down |
+| Scale to zero? | No, minimum 1. KEDA (M8) can |
+| Scale on requests per second, queue length? | Only with custom or external metrics (Prometheus Adapter, KEDA) |
+| Fix a Pod that needs more CPU, not more copies? | No: that's the VPA's job; don't run both on CPU for the same Deployment |
+| Add nodes when Pods are Pending? | No: that's the cluster autoscaler (on OKE, a node pool add-on) |
 
 ## Break-fix challenge
 
 **Where:** kind, whatever your track
 
-*In the story:* someone tainted every worker for a front-end migration, and now nothing new starts.
+*In the story:* a teammate "tidied up" the Deployment, and autoscaling quietly stopped.
 
-Run this, then get the Deployment to 3 running Pods **without changing the Deployment**.
+> **OKE track:** do this one on kind. On OKE it doesn't break: your namespace has a LimitRange (`kubectl --context oke describe limitrange lab-defaults`) that gives every container a default CPU request, so the HPA keeps working. That's exactly why a platform team sets defaults per namespace.
 
 ```bash
-kubectl taint node lab-worker lab-worker2 lab-worker3 tier=frontend:NoSchedule
-kubectl create deployment stuck --image=docker.io/library/nginx:stable --replicas=3
-kubectl get pods -l app=stuck
+kubectl patch deploy web --type=json -p '[{"op":"remove","path":"/spec/template/spec/containers/0/resources"}]'
+kubectl rollout status deploy/web
+sleep 60; kubectl get hpa web
 ```
 
-<details><summary>Hint, then the fix</summary>
+```
+NAME   REFERENCE        TARGETS              MINPODS   MAXPODS   REPLICAS   AGE
+web    Deployment/web   cpu: <unknown>/60%   1         6         1          8m55s
+```
 
-Describe one of the Pending Pods (see "Reading a scheduling failure"): `0/4 nodes are available: 4 node(s) had untolerated taint(s).` The message doesn't say which taint, so list them: `kubectl get nodes -o custom-columns=NAME:.metadata.name,TAINTS:.spec.taints` shows `tier=frontend:NoSchedule` on every worker. Every schedulable node carries a taint the Pod doesn't tolerate. Remove it from the workers: `kubectl taint node lab-worker lab-worker2 lab-worker3 tier=frontend:NoSchedule-`. The Pending Pods schedule at once (the Deployment was Ready 1 second later in our test), no restart needed. (Changing the Deployment would also work: add a toleration.)
+The HPA no longer scales. Find out why using only `kubectl describe hpa web`, and fix it **without** deleting the HPA.
+
+<details><summary>What the setup commands do (open this if you'd rather not guess at the first line)</summary>
+
+**Line 1** edits the live Deployment `web` in place with a **JSON Patch** (`--type=json`): an exact list of operations on fields, addressed by a path.
+
+```
+kubectl patch deploy web                  # change the live Deployment "web"; no YAML file involved
+  --type=json                             # JSON Patch (RFC 6902): exact operations on exact paths
+  -p '[{"op":"remove",                    # the operation: delete...
+        "path":"/spec/template/spec/containers/0/resources"}]'   # ...this field
+```
+
+The path walks the object like folders: `spec` → `template` (the Pod blueprint) → `spec` → `containers` → `0` (the first container, `web`) → `resources`. So it deletes the whole `resources:` block of that container:
+
+```yaml
+containers:
+- name: web
+  image: localhost/web:1.0
+  resources:                               # <- this block is removed
+    requests: {cpu: 50m, memory: 64Mi}
+    limits:   {cpu: 500m, memory: 256Mi}
+```
+
+**Line 2:** anything under `spec.template` is part of the Pod blueprint, so the change starts a rolling update; `rollout status` waits until the new Pods have replaced the old ones.
+
+**Line 3:** waits a minute so the HPA has tried a few times, then shows what it sees.
+
+`kubectl patch` has three types. The default (`strategic`) merges a partial YAML into the object, and lists such as `containers` are matched by `name`. `merge` also takes a partial object, but replaces lists whole. `json`, used here, is the easiest way to *remove* a field or to point at one list entry by its index. The catch is that `/containers/0` depends on the order of the list.
 
 </details>
 
-```bash
-kubectl delete deploy stuck
-```
+<details><summary>Hint, then the fix</summary>
 
-**Close the ticket (KG-106):** show finance the reports job alone on its node (Exercise 4), the shop spread so one node can't take it down (Exercises 2-3), and the shop winning when the cluster is full (Exercise 7).
+Look at `Conditions`, not only `Events`: `ScalingActive False … FailedGetResourceMetric … failed to get cpu utilization: missing request for cpu in container web of Pod web-…`. (The first events after the rollout say `no metrics returned` and `pods might be unready`: that's only the new Pod being too young to have a sample.) Utilization is a percentage **of the request**; with no request there is nothing to divide by. Put the request back: `kubectl apply -f 01-web.yaml` (or `kubectl set resources deploy web --requests=cpu=50m,memory=64Mi --limits=cpu=500m,memory=256Mi`). About 45 s later `TARGETS` reads `cpu: 4%/60%` again. A LimitRange with default requests (M3) prevents this class of problem namespace-wide.
+
+</details>
+
+**Close the ticket (KG-106):** show the storefront team lead the replicas going up under load and back down when it stops (Exercise 4), and the one setting nobody may remove: the CPU request (break-fix).
+
+## End of Day 2 at Kestrel Goods
+
+> The Black Friday rehearsal went green: the web tier grew with the load and shrank back when it stopped. Then the warehouse team writes, at 18:05: "Great for the shop. But our order workers run all night, waiting for orders that arrive in bursts. Can they sleep until there is work?"
+>
+> **Tomorrow's first ticket:** KG-108.
 
 ## Clean-up
 
+Metrics Server stays: it's part of the baseline.
+
 ```bash
-kubectl delete priorityclass lab-low lab-high --ignore-not-found
-kubectl get nodes -o custom-columns=NAME:.metadata.name,TAINTS:.spec.taints,UNSCHED:.spec.unschedulable
-kubectl get nodes -L topology.kubernetes.io/zone,dedicated,agent
+kubectl delete -f 02-hpa.yaml -f 01-web.yaml --ignore-not-found
+helm history metrics-server -n kube-system | tail -1      # deployed
+kubectl -n kube-system get deploy metrics-server          # 1/1
 ```
 
-> **On OKE:** each exercise on OKE deleted its own objects. Check with `kubectl get deploy,ds,pods`: only the shop from earlier modules (if you kept it) should be left.
-
-**Expected:** only the control plane has a taint, no node is unschedulable (`UNSCHED <none>`), zones are back to a/b/c and the `DEDICATED` and `AGENT` columns are empty.
+> **On OKE:** run the `kubectl delete` line in context `oke` too. Metrics Server on OKE is Oracle's add-on: there is no Helm release to check there.
 
 ## Troubleshooting
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
-| Pod `Pending`, event lists taints | a taint from an earlier step is still on a worker | `kubectl get nodes -o custom-columns=NAME:.metadata.name,TAINTS:.spec.taints`; remove with `<key>-` |
-| Pods all on one worker in Ex 3 | a worker is still cordoned | `kubectl uncordon lab-worker3` |
-| `lab-worker2` lost its zone label | 1.3 relabel not undone | `kubectl label node lab-worker2 topology.kubernetes.io/zone=zone-b --overwrite` |
-| `static-web` never appears | file copied to the wrong node or path, or YAML error | `podman exec lab-worker2 ls /etc/kubernetes/manifests`; `podman exec lab-worker2 journalctl -u kubelet --since -2min \| grep static` |
-| `high` Running at once, one `low` Pod Pending, no `Preempted` event | `high` was applied together with `low`, so it took the free space first | delete both files' objects, then apply `07-priority.mine.yaml`, wait, then `07-high.mine.yaml` |
-| `high` stays Pending for half a minute | normal: the preempted `low` Pod gets its 30 s grace period | wait |
-| apply fails with `quantities must match the regular expression` | the sed step was skipped, so the request is literally `LOW_CPU` or `HIGH_CPU` | recreate the `.mine.yaml` files as in Ex 7 |
-| `kubectl describe pod -l …` shows no Events | `describe` with a selector that matches several Pods omits events | describe one Pod: see "Reading a scheduling failure" |
-| DaemonSet update takes 2 minutes | the agent ignores SIGTERM; each Pod waits 30 s | expected (M5); a real agent handles SIGTERM |
-| DaemonSet shows 3 of 3, not 4 | the control-plane toleration was removed | `kubectl apply -f 05-daemonset.yaml` |
+| `kubectl top` says `Metrics API not available` | Metrics Server not running, or upgraded without `--reuse-values` (lost `--kubelet-insecure-tls`) | `helm get values metrics-server -n kube-system`; `helm rollback metrics-server 1 -n kube-system`, or `lab start m06` (reinstalls it with the right value) |
+| `helm upgrade` fails with `another operation (install/upgrade/rollback) is in progress` | an interrupted upgrade left the release `pending-upgrade` | `helm history metrics-server -n kube-system`; `helm rollback metrics-server <last deployed> -n kube-system` |
+| `--dry-run=server` says `pending-upgrade`, `REVISION: 4` | that's what it would do; nothing was saved | `helm history` still ends at the last real revision |
+| HPA `TARGETS <unknown>` for more than a minute | no CPU request, or Metrics Server down | `kubectl describe hpa web`, read `Conditions` |
+| `ab: command not found` | your VM was set up before `ab` was added | run the load in-cluster: `kubectl run load --image=docker.io/library/busybox:latest --image-pull-policy=IfNotPresent -- sh -c 'while true; do wget -q -O- http://web-nodeport/healthz >/dev/null; done'`, delete it afterwards |
+| `ab` reports `apr_socket_recv: Connection reset by peer` | `localhost` resolved to `::1` | use `127.0.0.1` as written |
+| Replicas never go above 1 | load too light for this VM | raise `-c` to 50, or lower `averageUtilization` to 30 |

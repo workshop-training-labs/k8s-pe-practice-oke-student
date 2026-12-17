@@ -1,340 +1,341 @@
-# M11 · Storage: volumes, claims, StorageClasses and StatefulSets
+# M11 · Istio: architecture, traffic management, resilience and mTLS
 
-Outline topics 3.6 to 3.8. You follow a PersistentVolumeClaim from Pending to Bound, find out why "local" storage pins a Pod to one node, keep data when a claim is deleted, and run PostgreSQL as a StatefulSet with stable names and disks. Everything runs on kind with local storage; network storage on OCI (Block Volume and File Storage CSI) is covered on the slides.
+Outline topics 3.3 to 3.5. You install Istio's control plane on kind, put the web tier into the mesh, shift traffic between versions, make calls time out and fail on purpose, lock the namespace down to mutual TLS, and allow exactly one caller.
 
-> **Ticket KG-111** · from: the orders team
+> **Ticket KG-111** · from: security
 >
-> "Orders must survive a restart. We need a real database with its own disk."
+> "Any Pod can call any service in the shop, in plain text. We want encryption inside the shop and only named callers."
 >
-> **Done when:** PostgreSQL runs as a StatefulSet with stable names and disks, and you know what happens to the data on delete (Exercises 2-4).
+> **Done when:** the web tier is in the mesh, survives faults with timeouts and retries, and accepts mutual TLS from one caller only (Exercises 2-5).
 
-**Time:** about 1 hour 15 minutes.
+**Time:** about 2 hours.
 
 Key terms: [GLOSSARY.md#m11](../GLOSSARY.md#m11)
 
-**You need:** the kind cluster. No catch-up script: this module creates everything it uses.
-
-
-> **Track swap (start of this module).** The two tracks swap once, here, when the instructor says: kind students move to OKE, OKE students to kind. Nothing is lost: your kind cluster and your OKE namespace are both still there (`kubectl config get-contexts`).
->
-> - **New to OKE?** First do Module 2, Exercises 8 and 9 (about 15 minutes: the `oke` context, your OCIR login, the `ocir-pull` Secret and your images in OCIR), and add `oke-yaml` to your PATH as in Module 2, Exercise 1. Then `kubectl config use-context oke`.
-> - **New to kind?** Your kind cluster from Module 1 is all this module needs: check it with `kubectl --context kind-lab get nodes` (four nodes `Ready`; if not, ask the instructor). Then `kubectl config use-context kind-lab`.
->
-> From here on, "your track" means your new one.
+**You need:** the baseline (kind cluster, `localhost/web:1.0` and `1.1` in kind). Behind? `lab start m11`. `istioctl` 1.30.4 is on the VM; the class OKE cluster runs the same Istio version as an OKE add-on.
 
 ## Before you start
 
+**Starting state:** kind cluster `lab`, no `istio-system` namespace.
+
 ```bash
 lab status
+lab start m11                       # makes sure localhost/web:1.0 and 1.1 are current and in kind
+lab images m11                      # loads Istio's two images into kind (about 1 minute)
+istioctl version --remote=false
+kubectl get ns istio-system 2>/dev/null || echo "no Istio yet"
 cp -r ~/lab/course/m11 ~/lab/work/ && cd ~/lab/work/m11
 ```
 
-**Three objects, three roles.** A **PersistentVolume (PV)** is a piece of storage (a disk, a directory, an NFS share). A **PersistentVolumeClaim (PVC)** is a request for storage by an app ("1 GiB, ReadWriteOnce"). A **StorageClass** tells Kubernetes *how* to create PVs on demand (which provisioner, which parameters, when to bind, what to do on delete). Apps only ever see the claim.
+**Expected:** `Loading 2 images for m11 into kind cluster 'lab'...`, `client version: 1.30.4`, `no Istio yet`.
 
-> **Your track in this module:** Exercise 1: your track · Exercise 2: your track · Exercise 3: **kind** · Exercise 4: your track · Exercise 5: no cluster needed · Break-fix challenge: **kind**.
+**The idea in one paragraph.** A service mesh moves networking concerns (routing, retries, timeouts, encryption, identity, telemetry) out of the application and into a proxy (Envoy) next to every Pod. **istiod** is the control plane: it watches Kubernetes and Istio objects, turns them into Envoy configuration and pushes it to every proxy (the **xDS** APIs), and it is the certificate authority that gives every workload an identity (a SPIFFE ID derived from its ServiceAccount). The proxies are the data plane: all traffic in and out of a Pod goes through them.
+
+> **Your track in this module:** Exercise 1: **kind** · Exercise 2: your track · Exercise 3: your track · Exercise 4: your track · Exercise 5: your track · Break-fix challenge: your track.
 > OKE track: exercises marked **kind** run in context `kind-lab` (`kubectl config use-context kind-lab`); switch back with `kubectl config use-context oke`. Your prompt shows the context.
 
-## Exercise 1: What storage this cluster offers (3.6)
-
-**Where:** your track (kind or OKE)
-
-*In the story:* the orders team needs a real database. First see what storage this cluster can give it.
-
-> **On OKE:** `kubectl get storageclass` and `kubectl get csidriver` instead of the `local-path-storage` line. The default class is `oci-bv`: the OCI Block Volume CSI driver, run by Oracle. Note `VOLUMEBINDINGMODE` (also `WaitForFirstConsumer`) and `RECLAIMPOLICY` (`Delete`).
-
-```bash
-kubectl get storageclass
-kubectl describe storageclass standard
-kubectl -n local-path-storage get deploy,cm
-```
-
-**Expected:**
-
-```
-NAME                 PROVISIONER             RECLAIMPOLICY   VOLUMEBINDINGMODE      ALLOWVOLUMEEXPANSION   AGE
-standard (default)   rancher.io/local-path   Delete          WaitForFirstConsumer   false                  7h26m
-...
-deployment.apps/local-path-provisioner   1/1     1            1           7h26m
-configmap/local-path-config   4      7h26m
-```
-
-One class, `standard`, marked default: a claim without `storageClassName` gets it. The provisioner (`rancher.io/local-path`) runs as a Deployment and creates each volume as a directory on a node; its ConfigMap says where. `Delete` means the volume goes when its claim goes; `WaitForFirstConsumer` is explained next.
-
-## Exercise 2: A claim from Pending to Bound (3.6)
-
-**Where:** your track (kind or OKE)
-
-*In the story:* follow one claim from request to disk, and see where the data really lives.
-
-> **On OKE:**
-> - Apply with `oke-yaml`: `yq 'select(.kind=="PersistentVolumeClaim")' 01-pvc-pod.yaml | kubectl apply -f -` as written, then `oke-yaml 01-pvc-pod.yaml | kubectl apply -f -`.
-> - The PV is a real OCI block volume: **50 GB**, not 1 GiB (OCI's minimum: `kubectl get pv` shows it), and it costs money while it exists. Its OCID is in `kubectl get pv $PV -o jsonpath='{.spec.csi.volumeHandle}'`. There's no host path to read and no `podman exec`.
-> - The move test is the opposite of kind's, and it's the point of the exercise. Instead of `cordon` (kind only), pin the Pod to another node:
->
->   ```bash
->   kubectl delete pod writer
->   export OTHER=$(kubectl get nodes -o name | grep -v "$NODE" | head -1 | cut -d/ -f2)
->   oke-yaml 01-pvc-pod.yaml | yq '(select(.kind=="Pod").spec.nodeSelector) = {"kubernetes.io/hostname": strenv(OTHER)}' | kubectl apply -f -
->   kubectl wait --for=condition=Ready pod/writer --timeout=3m; kubectl exec writer -- cat /data/log.txt
->   ```
->
->   The old lines are there, written on another node: the volume detached and attached to the new node (about a minute). A network disk can follow its Pod within one availability domain.
-
-**2.1 WaitForFirstConsumer.**
-
-```bash
-yq 'select(.kind=="PersistentVolumeClaim")' 01-pvc-pod.yaml | kubectl apply -f -
-kubectl get pvc data
-kubectl describe pvc data | tail -3
-```
-
-**Expected:**
-
-```
-NAME   STATUS    VOLUME   CAPACITY   ACCESS MODES   STORAGECLASS   VOLUMEATTRIBUTESCLASS   AGE
-data   Pending                                      standard       <unset>                 0s
-  Normal  WaitForFirstConsumer  0s    persistentvolume-controller  waiting for first consumer to be created before binding
-```
-
-Nothing is created until a Pod needs the claim, so the volume can be made on the node the scheduler picks for that Pod. With `Immediate` binding, the volume would be created first, possibly on a node the Pod can't use.
-
-**2.2 Add the Pod.**
-
-```bash
-kubectl apply -f 01-pvc-pod.yaml
-kubectl wait --for=condition=Ready pod/writer
-kubectl get pvc data; kubectl get pv
-PV=$(kubectl get pvc data -o jsonpath='{.spec.volumeName}')
-kubectl get pv $PV -o jsonpath='{.spec.hostPath.path}{"\n"}{.spec.nodeAffinity.required.nodeSelectorTerms[0].matchExpressions[0].values[0]}{"\n"}'
-NODE=$(kubectl get pod writer -o jsonpath='{.spec.nodeName}'); echo "writer runs on $NODE"
-DIR=$(kubectl get pv $PV -o jsonpath='{.spec.hostPath.path}'); echo $DIR
-podman exec $NODE cat $DIR/log.txt
-```
-
-**Expected** (the Pod is Ready in about 8 seconds):
-
-```
-NAME   STATUS   VOLUME                                     CAPACITY   ACCESS MODES   STORAGECLASS   ...
-data   Bound    pvc-ed9ad37e-66ed-4f96-afce-dea1fc3fc235   1Gi        RWO            standard       ...
-NAME                                       CAPACITY   ACCESS MODES   RECLAIM POLICY   STATUS   CLAIM          ...
-pvc-ed9ad37e-66ed-4f96-afce-dea1fc3fc235   1Gi        RWO            Delete           Bound    default/data   ...
-/var/local-path-provisioner/pvc-ed9ad37e-66ed-4f96-afce-dea1fc3fc235_default_data
-lab-worker
-writer runs on lab-worker
-/var/local-path-provisioner/pvc-ed9ad37e-66ed-4f96-afce-dea1fc3fc235_default_data
-23:22:23 written by writer on lab-worker
-```
-
-The claim is `Bound` to a PV named `pvc-<claim uid>`, created on demand. The PV is a directory on the node that runs `writer`, and it carries a **node affinity** for that node. The file is visible from the node itself: no magic, just a directory.
-
-**2.3 Data survives the Pod, and pins it.**
-
-```bash
-kubectl delete pod writer
-kubectl cordon $NODE
-kubectl apply -f 01-pvc-pod.yaml
-sleep 10; kubectl get pod writer
-kubectl describe pod writer | grep -A3 Events | tail -2
-kubectl uncordon $NODE
-kubectl wait --for=condition=Ready pod/writer
-kubectl exec writer -- cat /data/log.txt
-```
-
-**Expected:**
-
-```
-writer   0/1     Pending   0          10s
-  Warning  FailedScheduling  10s   default-scheduler  0/4 nodes are available: 1 node(s) had untolerated taint(s), 1 node(s) were unschedulable, 2 node(s) didn't match PersistentVolume's node affinity. ...
-node/lab-worker uncordoned
-pod/writer condition met
-23:22:23 written by writer on lab-worker
-23:23:14 written by writer on lab-worker
-```
-
-Read the scheduler's message node by node: the control plane has a taint, `lab-worker` is cordoned, and the other two workers don't match the **volume's** node affinity. The new Pod may only run where its data is. After `uncordon` it starts within 2 seconds on the same node, and `log.txt` has **two** lines: the data outlived the first Pod.
-
-**Why it matters:** node-local storage is fast and simple, but a Pod using it can never move to another node, and if the node dies the data is gone. Network storage (on OKE: OCI Block Volume through the `oci-bv` StorageClass, or File Storage for `ReadWriteMany`) detaches from one node and attaches to another, so Pods can move. Choose per workload.
-
-## Exercise 3: What happens on delete (3.6)
+## Exercise 1: Install the control plane
 
 **Where:** kind, whatever your track
 
-*In the story:* before you promise the orders team their data is safe, know what deleting a claim does to it.
+*In the story:* security's ticket needs a mesh. See what a control plane is before you trust it with the shop's traffic.
+
+> **On OKE:** Istio is already an OKE add-on (same version, 1.30.4). Do this exercise on kind. On OKE, see the result: `kubectl --context oke get crd | grep -c istio.io` and `istioctl --context oke version --remote=false`.
 
 ```bash
-kubectl patch pv $PV -p '{"spec":{"persistentVolumeReclaimPolicy":"Retain"}}'
-kubectl delete pod writer; kubectl delete pvc data
-kubectl get pv $PV
-podman exec $NODE ls $DIR
+istioctl x precheck
+istioctl install --set profile=minimal --set meshConfig.accessLogFile=/dev/stdout -y
+kubectl -n istio-system get deploy,pods
+kubectl -n istio-system get deploy istiod -o jsonpath='{.spec.template.spec.containers[0].image}{"\n"}'
+kubectl get crd | grep -c istio.io
 ```
 
-**Expected:**
+**Expected** (about 10 seconds):
 
 ```
-NAME                                       CAPACITY   ACCESS MODES   RECLAIM POLICY   STATUS     CLAIM          ...
-pvc-ed9ad37e-66ed-4f96-afce-dea1fc3fc235   1Gi        RWO            Retain           Released   default/data   ...
-log.txt
+✔ No issues found when checking the cluster. Istio is safe to install or upgrade!
+✔ Istiod installed 🧠
+✔ Installation complete
+NAME                     READY   UP-TO-DATE   AVAILABLE   AGE
+deployment.apps/istiod   1/1     1            1           8s
+NAME                          READY   STATUS    RESTARTS   AGE
+pod/istiod-7f8b47b45b-m4nv9   1/1     Running   0          8s
+registry.istio.io/release/pilot:1.30.4
+15
 ```
 
-The PV stays, `Released`, and the directory with `log.txt` is still on the node. With the class default (`Delete`), the PV and the directory would be gone seconds after the claim.
+`profile=minimal` installs only **istiod**: no ingress gateway, because north-south traffic was M9. Istio's images come from `registry.istio.io/release` (not Docker Hub). The 15 CRDs include `virtualservices`, `destinationrules`, `peerauthentications` and `authorizationpolicies`. The access-log setting makes every proxy log each request to its stdout.
 
-A Released PV is **not** reused automatically: its `claimRef` still names the deleted claim, so that someone else's new claim can't get your data by accident. To reuse it on purpose, an admin clears the `claimRef`; to throw it away, deletes the PV (and, for `Retain`, the underlying storage by hand).
-
-```bash
-kubectl delete pv $PV
-podman exec $NODE rm -rf $DIR          # Retain: the storage itself is yours to remove
-```
-
-## Exercise 4: StatefulSets (3.7)
+## Exercise 2: Join the mesh (3.3)
 
 **Where:** your track (kind or OKE)
 
-*In the story:* PostgreSQL for the orders team, with a disk of its own per replica.
+*In the story:* put the shop's Pods in the mesh without changing the app.
 
-> **On OKE:**
-> - `oke-yaml 02-postgres.yaml | kubectl apply -f -`, and `--image=$(oke-yaml --image docker.io/library/postgres:16)` for `psql`.
-> - Two replicas means two 50 GB block volumes. Your quota allows 3 claims and 200 Gi in all, so delete Exercise 2's claim first: `kubectl delete pod writer; kubectl delete pvc data`.
-> - `kubectl delete pod pg-0` takes longer than on kind (about a minute): the new Pod may land on another node, and its volume follows it there.
-
-**4.1 Create it.**
-
-```bash
-kubectl create secret generic pg --from-literal=password="$(openssl rand -hex 12)"
-cat 02-postgres.yaml
-kubectl apply -f 02-postgres.yaml
-kubectl get pods -l app=pg -w            # Ctrl+C when pg-1 is Running
-kubectl get pvc
-```
-
-**Expected** (both Ready in about 15 seconds): `pg-0` starts first and must be **Ready** before `pg-1` is even created (`podManagementPolicy: OrderedReady`, the default). Measured: `pg-0` started 23:23:57 and was Ready at 23:24:01; `pg-1` started at 23:24:05. Two claims, one per replica, made from the `volumeClaimTemplates`:
-
-```
-data-pg-0   Bound    pvc-5050f010-…   1Gi   RWO   standard   14s
-data-pg-1   Bound    pvc-f994a16a-…   1Gi   RWO   standard   7s
-```
-
-**4.2 Stable names.**
+> **On OKE:** you mesh your own namespace instead of creating `mesh`. Start from an empty namespace (`kubectl get pods`: delete what earlier modules left, since the sidecars count against your quota).
+>
+> ```bash
+> kubectl label namespace student$NN istio-injection=enabled
+> m10oke() { for f; do echo ---; sed -e "s/\.mesh\.svc/.student$NN.svc/g" -e "s#ns/mesh/#ns/student$NN/#g" "$f"; done | oke-yaml - ; }
+> m10oke 01-mesh-app.yaml | kubectl apply -f -
+> ```
+>
+> In every command of this module, drop `-n mesh` from `kubectl` (your context's namespace is yours), write `-n student$NN` for `istioctl`, and write `web.student$NN` for `web.mesh`. If `istio-proxy` logs show no `GET` lines, the add-on has access logs off: turn them on for your namespace only with `kubectl apply -f - <<< '{"apiVersion":"telemetry.istio.io/v1","kind":"Telemetry","metadata":{"name":"access-log"},"spec":{"accessLogging":[{"providers":[{"name":"envoy"}]}]}}'`.
 
 ```bash
-kubectl run psql --rm -it --image=docker.io/library/postgres:16 --restart=Never \
-  --env=PGPASSWORD="$(kubectl get secret pg -o jsonpath='{.data.password}' | base64 -d)" -- sh
-# inside:
-getent hosts pg-0.pg pg-1.pg
-psql -h pg-0.pg -U postgres -c "CREATE TABLE notes(t text); INSERT INTO notes VALUES ('kept on pg-0');"
-psql -h pg-1.pg -U postgres -c "SELECT count(*) FROM pg_tables WHERE tablename='notes';"
-exit
+head -8 01-mesh-app.yaml
+kubectl apply -f 01-mesh-app.yaml
+kubectl -n mesh rollout status deploy/web-v1 && kubectl -n mesh rollout status deploy/web-v2 && kubectl -n mesh rollout status deploy/client
+kubectl -n mesh get pods
+POD=$(kubectl -n mesh get pod -l app=web,version=v1 -o name | head -1)
+kubectl -n mesh get $POD -o jsonpath='{range .spec.initContainers[*]}{.name} restartPolicy={.restartPolicy}{"\n"}{end}'
+```
+
+**Expected** (about 6 seconds): every Pod shows `2/2`:
+
+```
+NAME                      READY   STATUS    RESTARTS   AGE
+client-7bdb4b7fd6-24vwz   2/2     Running   0          6s
+web-v1-8447d9596f-2vwvd   2/2     Running   0          6s
+...
+istio-init restartPolicy=
+istio-proxy restartPolicy=Always
+```
+
+The namespace label `istio-injection=enabled` made a **mutating admission webhook** (from istiod) add two init containers to every Pod: `istio-init` sets up the iptables rules that redirect the Pod's traffic through the proxy, and `istio-proxy` with `restartPolicy=Always` is the proxy itself, a **native sidecar** (M2): it starts before the app and stops after it.
+
+```bash
+istioctl proxy-status
+istioctl proxy-config clusters -n mesh $POD | grep web.mesh
+istioctl proxy-config endpoints -n mesh $POD --cluster "outbound|80||web.mesh.svc.cluster.local"
 ```
 
 **Expected:**
 
 ```
-10.244.4.82     pg-0.pg.default.svc.cluster.local
-10.244.2.85     pg-1.pg.default.svc.cluster.local
-CREATE TABLE
-INSERT 0 1
- count
--------
-     0
+NAME                           CLUSTER      ISTIOD                    VERSION   SUBSCRIBED TYPES
+client-7bdb4b7fd6-24vwz.mesh   Kubernetes   istiod-7f8b47b45b-m4nv9   1.30.4    4 (CDS,LDS,EDS,RDS)
+web-v1-8447d9596f-2vwvd.mesh   Kubernetes   istiod-7f8b47b45b-m4nv9   1.30.4    4 (CDS,LDS,EDS,RDS)
+... (5 proxies)
+web.mesh.svc.cluster.local   80   -   outbound   EDS
+ENDPOINT              STATUS      OUTLIER CHECK     CLUSTER
+10.244.1.92:8080      HEALTHY     OK                outbound|80||web.mesh.svc.cluster.local
+... (4 endpoints)
 ```
 
-Each Pod has its own DNS name through the headless Service `pg`. The table exists on `pg-0` only (`count` is `0` on `pg-1`): these are two separate databases. A StatefulSet gives identity and storage; **replication is the application's job** (or an operator's: CloudNativePG, MySQL Operator, Oracle's operators).
+Each proxy subscribes to four xDS types from istiod: clusters (CDS), listeners (LDS), endpoints (EDS) and routes (RDS). Every proxy knows the `web` Service as an Envoy **cluster** and its 4 Pod IPs as **endpoints**: the caller's proxy picks the Pod itself, instead of kube-proxy's random rules from M9.
 
-**4.3 Same name, same disk, after a crash.**
+**2.1 Call it from inside the mesh.**
 
 ```bash
-kubectl get pod pg-0 -o jsonpath='{.metadata.uid}{"\n"}'
-kubectl delete pod pg-0
-kubectl wait --for=condition=Ready pod/pg-0 --timeout=120s
-kubectl get pod pg-0 -o jsonpath='{.metadata.uid}{"\n"}'
-kubectl exec pg-0 -- psql -U postgres -tc "SELECT t FROM notes;"
+C="kubectl -n mesh exec deploy/client -c curl --"
+for i in 1 2 3 4 5 6; do $C curl -s web/api/info | grep -o '"title":"[^"]*"'; done | sort | uniq -c
+kubectl -n mesh logs -l app=web,version=v1 -c istio-proxy --tail=20 | grep 'GET /api/info' | tail -1
 ```
 
-**Expected:** two different UIDs (`8e6458b0-…`, then `be369755-…`): it's a new Pod, with the **same name** and the same claim `data-pg-0`, so ` kept on pg-0` is still there. It was Ready again about 1 second after `kubectl delete` returned.
+**Expected:** about half each, `3 "title":"web v1"` and `3 "title":"web v2"` (round-robin over 4 Pods), and an access-log line from the server's proxy (`-l` reads both v1 Pods; `deploy/web-v1` would read only one, which may have had no request):
 
-**4.4 Scale down and up.**
+```
+[2026-12-03T23:13:08.195Z] "GET /api/info HTTP/1.1" 200 - via_upstream - "-" 0 284 18 17 "-" "curl/8.23.0" "23a6…" "web" "10.244.2.125:8080" inbound|8080|| …
+```
+
+Method, path, status `200`, response flags (`-`: none), bytes, total and upstream time in ms (18 and 17), and the Pod that answered. You'll read these flags in Exercise 4.
+
+## Exercise 3: Traffic management (3.4)
+
+**Where:** your track (kind or OKE)
+
+*In the story:* version moves without touching a single Pod.
+
+> **On OKE:** `m10oke 02-traffic.yaml | kubectl apply -f -` (the function from Exercise 2 puts your namespace in the host names).
 
 ```bash
-kubectl scale sts pg --replicas=1
-kubectl wait --for=delete pod/pg-1 --timeout=60s     # a few seconds: PostgreSQL shuts down cleanly
-kubectl get pods -l app=pg; kubectl get pvc
-kubectl scale sts pg --replicas=2 && kubectl rollout status sts/pg
-kubectl get pod pg-1 -o jsonpath='{.spec.volumes[0].persistentVolumeClaim.claimName}{"\n"}'
+cat 02-traffic.yaml
+kubectl apply -f 02-traffic.yaml
+for i in $(seq 100); do $C curl -s web/api/info | grep -o '"title":"[^"]*"'; done | sort | uniq -c
+for i in $(seq 10); do $C curl -s -H 'x-version: v2' web/api/info | grep -o '"title":"[^"]*"'; done | sort | uniq -c
+istioctl proxy-config routes -n mesh deploy/client --name 80 -o json | jq '.[0].virtualHosts[] | select(.name|startswith("web.mesh")) | .routes[].route.weightedClusters?.clusters[]? | {name, weight}'
 ```
 
-**Expected:** only `pg-0` left (the highest ordinal goes first), but both claims still `Bound`: `data-pg-1` stays (`whenScaled: Retain`) and is reattached when `pg-1` comes back.
+**Expected** (100 requests in about 8 seconds):
 
-**Why it matters:** Deployments treat Pods as interchangeable; StatefulSets give each one an ordinal, a stable network name and its own disk, and change them in order. That's what clustered software (databases, Kafka, ZooKeeper, etcd) needs to find its peers and its data.
+```
+     82 "title":"web v1"
+     18 "title":"web v2"
+     10 "title":"web v2"
+{ "name": "outbound|80|v1|web.mesh.svc.cluster.local", "weight": 80 }
+{ "name": "outbound|80|v2|web.mesh.svc.cluster.local", "weight": 20 }
+```
 
-## Exercise 5: Local vs network storage (3.8, discussion)
+The client's own proxy holds the 80/20 split. A **DestinationRule** defines *what* the destinations are (subsets by label, load balancing, connection pools, TLS); a **VirtualService** defines *how* requests are routed to them (matches, weights, timeouts, faults, retries).
 
-**Where:** no cluster needed
+**Why it matters:** this is a canary that doesn't depend on replica counts and can target internal users by header, the same idea as the Gateway API weights in M9, but for east-west traffic between services. Istio also accepts Gateway API `HTTPRoute`s for mesh traffic.
 
-*In the story:* your recommendation to the orders team: which storage, at what price.
+## Exercise 4: Resilience: timeouts, faults, retries (3.4)
 
-| | Local (kind's `standard`, node disks) | OCI Block Volume (`oci-bv` on OKE) | OCI File Storage (FSS CSI) |
-|---|---|---|---|
-| Access mode | ReadWriteOnce | ReadWriteOnce | ReadWriteMany |
-| Pod can move to another node | no (node affinity) | yes: detach, then attach | yes: mounted everywhere |
-| Survives node loss | no | yes | yes |
-| Grow online | no | yes (never shrink) | n/a (file system grows) |
-| Typical use | caches, scratch, lab clusters | databases, StatefulSets | shared content, legacy apps |
+**Where:** your track (kind or OKE)
 
-The objects you used (PVC, StorageClass, `volumeClaimTemplates`) are the same on OKE; only the StorageClass changes.
+*In the story:* a slow dependency must not hang the storefront: timeouts and retries, tested with faults you inject on purpose.
+
+> **On OKE:** `m10oke 03-resilience.yaml | kubectl apply -f -`, and at the end `m10oke 02-traffic.yaml | kubectl apply -f -`.
+
+**4.1 A timeout cuts a slow upstream.** The web app answers late when asked: `/api/info?delay=2` takes 2 seconds.
+
+```bash
+cat 03-resilience.yaml
+kubectl apply -f 03-resilience.yaml
+for d in 0.5 2; do $C curl -s -o /dev/null -w "delay=$d: %{http_code} after %{time_total}s\n" "web/api/info?delay=$d"; done
+kubectl -n mesh logs deploy/client -c istio-proxy --tail=10 | grep ' 504 UT'
+```
+
+**Expected:**
+
+```
+delay=0.5: 200 after 0.508337s
+delay=2: 504 after 1.001448s
+[…] "GET /api/info?delay=2 HTTP/1.1" 504 UT response_timeout - "-" 0 24 999 - …
+```
+
+(If the log line isn't there yet, run the command again: Envoy writes its access log about once a second.) The **client's** proxy gave up after 1 second and answered `504` itself; the response flag `UT` means upstream timeout. Without the timeout, the caller would wait as long as the slowest Pod.
+
+**4.2 Inject a delay.** Fault injection tests how callers cope with a slow dependency, without touching the dependency:
+
+```bash
+kubectl -n mesh patch virtualservice web --type=json -p '[{"op":"add","path":"/spec/http/0/fault","value":{"delay":{"percentage":{"value":50},"fixedDelay":"2s"}}}]'
+for i in $(seq 20); do $C curl -s -o /dev/null -w '%{http_code} %{time_total}\n' web/api/info; done | awk '{print $1, "after", substr($2,1,3) "s"}' | sort | uniq -c
+```
+
+**Expected:**
+
+```
+     13 200 after 0.0s
+      7 200 after 2.0s
+```
+
+About half the requests waited 2 seconds, and **all** returned `200`, even though the route still has `timeout: 1s`. The proxy injects the delay before it forwards the request; the timeout only counts the wait for the upstream, which was quick. The access log marks them `DI` (delay injected). To test your caller's own timeouts, inject the delay; to test the mesh's timeout, you need a slow upstream, as in 4.1.
+
+**4.3 Abort instead of delay, then retry.**
+
+```bash
+kubectl -n mesh patch virtualservice web --type=json -p '[
+  {"op":"replace","path":"/spec/http/0/fault","value":{"abort":{"percentage":{"value":50},"httpStatus":503}}}]'
+for i in $(seq 40); do $C curl -s -o /dev/null -w '%{http_code}\n' web/api/info; done | sort | uniq -c
+kubectl -n mesh patch virtualservice web --type=json -p '[{"op":"add","path":"/spec/http/0/retries","value":{"attempts":3,"retryOn":"5xx"}}]'
+for i in $(seq 40); do $C curl -s -o /dev/null -w '%{http_code}\n' web/api/info; done | sort | uniq -c
+kubectl -n mesh logs deploy/client -c istio-proxy --tail=40 | grep ' 503 ' | tail -1
+```
+
+**Expected:** about half `503` both times (measured: 18 of 40, then 23 of 40), and a log line with `503 FI fault_filter_abort`. Injected aborts happen in the caller's proxy **before** the retry logic, so retries can't hide them. Retries do help with real upstream failures. In production, retries multiply the load on a struggling service: pair them with timeouts and outlier detection (circuit breaking: eject an endpoint after N consecutive 5xx).
+
+```bash
+kubectl apply -f 02-traffic.yaml            # back to the 80/20 routes, no faults
+```
+
+## Exercise 5: mTLS and authorization (3.5)
+
+**Where:** your track (kind or OKE)
+
+*In the story:* encryption inside the shop, and only one named caller may reach it. This is what security asked for.
+
+> **On OKE:**
+> - The outsider lives in your meshed namespace, so tell Istio to leave it out: add `--labels=sidecar.istio.io/inject=false --image=$(oke-yaml --image docker.io/curlimages/curl:latest)` to its `kubectl run`.
+> - `m10oke 04-security.yaml | kubectl apply -f -`: the PeerAuthentication applies to your namespace only. A mesh-wide policy would go in `istio-system`, which is the platform team's.
+
+**5.1 Who is talking to whom.**
+
+```bash
+istioctl proxy-config secret -n mesh deploy/client -o json | jq -r '.dynamicActiveSecrets[0].secret.tlsCertificate.certificateChain.inlineBytes' | base64 -d | openssl x509 -noout -subject -ext subjectAltName -dates
+```
+
+**Expected:**
+
+```
+subject=
+X509v3 Subject Alternative Name: critical
+    URI:spiffe://cluster.local/ns/mesh/sa/client
+notBefore=Dec  3 23:10:57 2026 GMT
+notAfter=Dec  4 23:12:57 2026 GMT
+```
+
+A certificate with an empty subject and one SAN, the **SPIFFE ID** `spiffe://cluster.local/ns/mesh/sa/client`, valid for 24 hours. istiod issues it, and the proxy rotates it automatically. The identity comes from the **ServiceAccount**, not from an IP address.
+
+**5.2 A caller from outside the mesh, before and after STRICT.**
+
+```bash
+kubectl run outsider --image=docker.io/curlimages/curl:latest --image-pull-policy=IfNotPresent --restart=Never -- sleep 3600
+kubectl wait --for=condition=Ready pod/outsider
+kubectl exec outsider -- curl -s -o /dev/null -w '%{http_code}\n' web.mesh/api/info
+$C curl -s -o /dev/null -w '%{http_code}\n' -X POST web/api/info
+kubectl apply -f 04-security.yaml
+sleep 10                            # the policies need a few seconds to reach every proxy
+kubectl exec outsider -- curl -s -o /dev/null -w '%{http_code}\n' --max-time 3 web.mesh/api/info
+$C curl -s -o /dev/null -w '%{http_code}\n' web/api/info
+$C curl -s -X POST web/api/info; echo
+```
+
+**Expected:**
+
+| Caller | Before `04-security.yaml` | After |
+|---|---|---|
+| `outsider` (namespace `default`, no sidecar) | `200`: PERMISSIVE accepts plain text | `000` and `command terminated with exit code 56`: STRICT resets plain-text connections |
+| `client` GET (in the mesh, SA `client`) | `200` | `200` |
+| `client` POST | `405` from the app (it has no POST) | `RBAC: access denied` (`403`) from web's proxy: the app never sees it |
+
+**Why it matters:** **PeerAuthentication** decides *how* peers must connect (mTLS required or optional); **AuthorizationPolicy** decides *who* may do *what*, based on the verified identity. Together they give zero-trust between services without touching application code: the policy names a ServiceAccount, never an IP.
+
+**Going further:** [mesh-map.md](mesh-map.md) follows one call from `client` to a web Pod through both sidecars, with the YAML line behind each box. It also explains what a mesh is for, compares istiod with the Envoy data plane and with M9's Envoy Gateway, and lists the commands that reach v1 and v2.
 
 ## Break-fix challenge
 
-**Where:** kind, whatever your track
+**Where:** your track (kind or OKE)
 
-*In the story:* a team's copied manifest asks for a StorageClass this cluster doesn't have.
+*In the story:* after a routing change, one customer in four gets an error.
+
+> **On OKE:** `istioctl analyze -n student$NN`; fix with `m10oke 02-traffic.yaml | kubectl apply -f -` if you choose to re-apply.
 
 ```bash
-kubectl apply -f 03-broken-pvc.yaml
-sleep 20; kubectl get pod fastapp; kubectl get pvc fastdata
+kubectl -n mesh patch virtualservice web --type=json -p '[{"op":"replace","path":"/spec/http/1/route/1/destination/subset","value":"v3"}]'
+for i in $(seq 20); do $C curl -s -o /dev/null -w '%{http_code}\n' web/api/info; done | sort | uniq -c
 ```
 
-The Pod never starts (`Pending` after 20 seconds, and so is the claim). Find out why using `kubectl describe` on the Pod and the claim, and make it run **without** creating a new StorageClass.
+Some requests fail (measured: 15 × `200`, 5 × `503`). Find the cause with **`istioctl analyze -n mesh`** and the client proxy's access log, then fix it.
 
 <details><summary>Hint, then the fix</summary>
 
-The Pod's event: `0/4 nodes are available: pod has unbound immediate PersistentVolumeClaims`. The claim's event: `ProvisioningFailed … storageclass.storage.k8s.io "fast-ssd" not found`. A claim's `storageClassName` is immutable, so delete and recreate it with the class that exists (or with no `storageClassName`, which picks the default):
-
-```bash
-kubectl delete -f 03-broken-pvc.yaml
-yq '(select(.kind=="PersistentVolumeClaim").spec.storageClassName) = "standard"' 03-broken-pvc.yaml | kubectl apply -f -
-kubectl wait --for=condition=Ready pod/fastapp
-```
-
-The Pod is Ready about 8 seconds later.
+`istioctl analyze -n mesh` reports `Error [IST0101] (VirtualService mesh/web) Referenced host+subset in destinationrule not found: "web.mesh.svc.cluster.local+v3"`. The client's access log shows the failures as `503 NC cluster_not_found`: the 20% share goes to an Envoy cluster for subset `v3` that doesn't exist, because the DestinationRule only defines `v1` and `v2`. Fix: `kubectl apply -f 02-traffic.yaml`; the next 20 requests are all `200`. Run `istioctl analyze` before every apply in real clusters: it catches most Istio misconfigurations.
 
 </details>
 
-**Close the ticket (KG-111):** give the orders team PostgreSQL with its own disk per replica that survives a Pod restart (Exercise 4), and your storage choice with its price from Exercise 5.
-
-## End of Day 3 at Kestrel Goods
-
-> Orders now survive a restart. Then compliance writes: "The external auditors arrive tomorrow at 9. Their first question is always the same: who, and what, can do what in your cluster? And where are the passwords kept?"
->
-> **Tomorrow's first ticket:** KG-112.
+**Close the ticket (KG-111):** show security three results: the client's certificate from 5.1 (encryption with a named identity), the outsider refused (`000`), and the POST refused with `RBAC: access denied`.
 
 ## Clean-up
 
+Istio is a heavy component: remove it completely.
+
 ```bash
-kubectl delete pod fastapp --ignore-not-found; kubectl delete pvc fastdata --ignore-not-found
-kubectl delete -f 02-postgres.yaml
-kubectl delete pvc data-pg-0 data-pg-1 --ignore-not-found
-kubectl delete secret pg
-kubectl get pvc,pv
+kubectl delete pod outsider --ignore-not-found
+kubectl delete -f 04-security.yaml -f 02-traffic.yaml -f 01-mesh-app.yaml --ignore-not-found
+istioctl uninstall --purge -y
+kubectl delete ns istio-system
+kubectl get crd | grep -c istio.io
+kubectl get mutatingwebhookconfigurations,validatingwebhookconfigurations | grep -i istio || echo "no Istio webhooks left"
 ```
 
-> **On OKE:** in context `oke`: `oke-yaml 02-postgres.yaml | kubectl delete -f -`, `kubectl delete pvc data data-pg-0 data-pg-1 --ignore-not-found` and `kubectl delete secret pg`. Then `kubectl get pvc`: it must say **No resources found**. A claim left behind is a block volume the course keeps paying for.
+> **On OKE:** in context `oke`: `kubectl delete pod outsider --ignore-not-found`, `m10oke 04-security.yaml 02-traffic.yaml 01-mesh-app.yaml | kubectl delete --ignore-not-found -f -`, `kubectl delete telemetry access-log --ignore-not-found` and `kubectl label namespace student$NN istio-injection-`. **Never** `istioctl uninstall` there: Istio on OKE is the class's.
 
-**Expected:** for a few seconds the PVs show `Released` while the provisioner removes their directories (class policy `Delete`), then `No resources found`. StatefulSet claims are **not** deleted with the StatefulSet (`whenDeleted: Retain`): you delete them yourself, on purpose.
+**Expected** (about 80 seconds): `0` Istio CRDs and `no Istio webhooks left`. A leftover injection webhook would add sidecars to Pods in later modules.
 
 ## Troubleshooting
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
-| PVC `Pending` forever with a Pod waiting | wrong `storageClassName`, or no default class | `kubectl describe pvc`; `kubectl get sc` |
-| Pod `Pending`: `volume node affinity conflict` | local volume's node is cordoned, NotReady or gone | uncordon it; with a dead node the data is lost (local storage) |
-| `pg-1` never starts | `pg-0` not Ready (OrderedReady) | `kubectl logs pg-0`; check the Secret `pg` |
-| `psql: could not translate host name "pg-0.pg"` | headless Service missing or wrong `serviceName` | `kubectl get svc pg` |
+| Pods `1/1` in `mesh` | namespace created before istiod was ready, or label missing | `kubectl get ns mesh --show-labels`; `kubectl -n mesh rollout restart deploy` |
+| `istioctl install` slow at `Istiod` | Istio images not loaded into kind | `lab images m11`; `kubectl -n istio-system describe pod` |
+| `proxy-status` lists fewer than 5 proxies | Pods still starting, or not injected | `kubectl -n mesh get pods` (all `2/2`?) |
+| `?delay=2` answers `200` after 2 s | app image from before 4 Dec 2026, or no timeout on the route | `lab start m11` and `kubectl -n mesh rollout restart deploy`; `kubectl -n mesh get vs web -o yaml` |
+| `503` with `UH` in the access log | no healthy endpoints in that subset | `kubectl -n mesh get pods -l version=v2` |
+| `503` with `NC` or `NR` | route points at a missing subset or host | `istioctl analyze -n mesh` |
+| `403 RBAC: access denied` | AuthorizationPolicy doesn't allow this identity or method | `kubectl -n mesh get authorizationpolicy -o yaml` |
+| `outsider` still gets `200` after STRICT | policy not applied yet (a few seconds) | wait 10 s and retry |
+| `client` POST still gets `405` after `04-security.yaml` | the AuthorizationPolicy hasn't reached web's proxies yet (it can take longer than the PeerAuthentication) | wait 10 s and retry |
+| Later modules' Pods get sidecars | Istio not fully removed | `istioctl uninstall --purge -y`; delete leftover webhooks |

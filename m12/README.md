@@ -1,18 +1,26 @@
-# M12 · RBAC, ServiceAccounts and NetworkPolicy
+# M12 · Storage: volumes, claims, StorageClasses and StatefulSets
 
-Outline topic 4.3. You find out who you are to the API server, give a ServiceAccount exactly the rights a deploy pipeline needs, create a human user with a certificate, let a Pod call the API with its own short-lived token, and fence a namespace with NetworkPolicies so only the frontend can reach the database.
+Outline topics 3.6 to 3.8. You follow a PersistentVolumeClaim from Pending to Bound, find out why "local" storage pins a Pod to one node, keep data when a claim is deleted, and run PostgreSQL as a StatefulSet with stable names and disks. Everything runs on kind with local storage; network storage on OCI (Block Volume and File Storage CSI) is covered on the slides.
 
-> **Ticket KG-112** · from: the auditors
+> **Ticket KG-112** · from: the orders team
 >
-> "Our CI pipeline is cluster-admin, and every service can reach Redis."
+> "Orders must survive a restart. We need a real database with its own disk."
 >
-> **Done when:** the pipeline has exactly the rights it needs, a person signs in with a certificate, and only the web tier reaches Redis (Exercises 2-6).
+> **Done when:** PostgreSQL runs as a StatefulSet with stable names and disks, and you know what happens to the data on delete (Exercises 2-4).
 
-**Time:** about 1 hour 45 minutes.
+**Time:** about 1 hour 15 minutes.
 
 Key terms: [GLOSSARY.md#m12](../GLOSSARY.md#m12)
 
 **You need:** the kind cluster. No catch-up script: this module creates everything it uses.
+
+
+> **Track swap (start of this module).** The two tracks swap once, here, when the instructor says: kind students move to OKE, OKE students to kind. Nothing is lost: your kind cluster and your OKE namespace are both still there (`kubectl config get-contexts`).
+>
+> - **New to OKE?** First do Module 2, Exercises 8 and 9 (about 15 minutes: the `oke` context, your OCIR login, the `ocir-pull` Secret and your images in OCIR), and add `oke-yaml` to your PATH as in Module 2, Exercise 1. Then `kubectl config use-context oke`.
+> - **New to kind?** Your kind cluster from Module 1 is all this module needs: check it with `kubectl --context kind-lab get nodes` (four nodes `Ready`; if not, ask the instructor). Then `kubectl config use-context kind-lab`.
+>
+> From here on, "your track" means your new one.
 
 ## Before you start
 
@@ -21,365 +29,312 @@ lab status
 cp -r ~/lab/course/m12 ~/lab/work/ && cd ~/lab/work/m12
 ```
 
-**The three questions the API server asks about every request:** **Authentication**, who are you (client certificate, bearer token, OIDC)? **Authorization**, may you do this verb on this resource here (RBAC)? **Admission**, is the object acceptable (quotas, policies, webhooks, M3 and M13)? Kubernetes has no user database: users exist only as names inside certificates or tokens. ServiceAccounts are the one kind of identity Kubernetes stores itself.
+**Three objects, three roles.** A **PersistentVolume (PV)** is a piece of storage (a disk, a directory, an NFS share). A **PersistentVolumeClaim (PVC)** is a request for storage by an app ("1 GiB, ReadWriteOnce"). A **StorageClass** tells Kubernetes *how* to create PVs on demand (which provisioner, which parameters, when to bind, what to do on delete). Apps only ever see the claim.
 
-> **Your track in this module:** Exercise 1: your track · Exercise 2: your track · Exercise 3: **kind** · Exercise 4: your track · Exercise 5: **kind** · Exercise 6: your track · Break-fix challenge: your track.
+> **Your track in this module:** Exercise 1: your track · Exercise 2: your track · Exercise 3: **kind** · Exercise 4: your track · Exercise 5: no cluster needed · Break-fix challenge: **kind**.
 > OKE track: exercises marked **kind** run in context `kind-lab` (`kubectl config use-context kind-lab`); switch back with `kubectl config use-context oke`. Your prompt shows the context.
 
-## Exercise 1: Who am I?
+## Exercise 1: What storage this cluster offers (3.6)
 
 **Where:** your track (kind or OKE)
 
-*In the story:* the auditors start with one question: who are you to this cluster, and what may you do?
+*In the story:* the orders team needs a real database. First see what storage this cluster can give it.
 
-> **On OKE:** `kubectl auth whoami` shows your OCI user (OKE signs you in with an OCI token, `oci ce cluster generate-token`, not a client certificate). You can't list ClusterRoleBindings: that's cluster-wide. See what you may do instead: `kubectl auth can-i --list | head -20` and `kubectl get rolebinding` (your namespace's `admin` binding is the reason).
+> **On OKE:** `kubectl get storageclass` and `kubectl get csidriver` instead of the `local-path-storage` line. The default class is `oci-bv`: the OCI Block Volume CSI driver, run by Oracle. Note `VOLUMEBINDINGMODE` (also `WaitForFirstConsumer`) and `RECLAIMPOLICY` (`Delete`).
 
 ```bash
-kubectl auth whoami
-kubectl config view --minify -o jsonpath='{.users[0].name}{"\n"}'
-kubectl get clusterrolebinding -o wide | grep -E 'cluster-admin|kubeadm:cluster-admins'
-kubectl auth can-i '*' '*' --all-namespaces
+kubectl get storageclass
+kubectl describe storageclass standard
+kubectl -n local-path-storage get deploy,cm
 ```
 
 **Expected:**
 
 ```
-ATTRIBUTE                                           VALUE
-Username                                            kubernetes-admin
-Groups                                              [kubeadm:cluster-admins system:authenticated]
-Extra: authentication.kubernetes.io/credential-id   [X509SHA256=da13ad59…]
-kind-lab
-cluster-admin            ClusterRole/cluster-admin   8h   system:masters
-kubeadm:cluster-admins   ClusterRole/cluster-admin   8h   kubeadm:cluster-admins
-yes
-```
-
-You authenticate with a client certificate (`X509SHA256=…`) whose subject says user `kubernetes-admin`, group `kubeadm:cluster-admins`. The **group**, not the user, is bound to `cluster-admin`: that's why `can-i '*' '*'` says `yes`. On OKE (M2), your identity was your OCI user, mapped by OKE, and bound only in `student$NN`.
-
-## Exercise 2: A ServiceAccount for a deploy pipeline (4.3)
-
-**Where:** your track (kind or OKE)
-
-*In the story:* the audit finding: "the CI pipeline is cluster-admin". Give it only what it needs.
-
-> **On OKE:**
-> - `oke-yaml 01-storefront.yaml | kubectl apply -f -`: the pipeline's ServiceAccount, Role and RoleBinding go in your namespace. Drop `-n storefront` from every command, and set `SA=system:serviceaccount:student$NN:deployer`.
-> - For the "another namespace" test, `-n default` still works: the answer is `no`.
-> - The context: `kubectl config set-context deployer@oke --cluster=$(kubectl config view --minify --context oke -o jsonpath='{.clusters[0].name}') --user=deployer --namespace=student$NN`, and use `--context deployer@oke`. Use `--image=$(oke-yaml --image docker.io/library/nginx:stable)` for `hello` (and the pull secret: `kubectl --context deployer@oke create deployment hello ... --dry-run=client -o yaml | oke-yaml - | kubectl --context deployer@oke apply -f -`).
-
-**2.1 Role and RoleBinding.**
-
-```bash
-cat 01-storefront.yaml
-kubectl apply -f 01-storefront.yaml
-SA=system:serviceaccount:storefront:deployer
-kubectl auth can-i create deployments -n storefront --as=$SA
-kubectl auth can-i delete pods -n storefront --as=$SA
-kubectl auth can-i create deployments -n default --as=$SA
-kubectl auth can-i get secrets -n storefront --as=$SA
-kubectl auth can-i --list -n storefront --as=$SA | head -12
-```
-
-**Expected:** `yes`, `no`, `no`, `no`, then:
-
-```
-Resources                                       Non-Resource URLs   Resource Names   Verbs
-selfsubjectreviews.authentication.k8s.io        []                  []               [create]
-selfsubjectaccessreviews.authorization.k8s.io   []                  []               [create]
-selfsubjectrulesreviews.authorization.k8s.io    []                  []               [create]
-deployments.apps                                []                  []               [get list watch create update patch delete]
-replicasets.apps                                []                  []               [get list watch create update patch delete]
-pods/log                                        []                  []               [get list watch]
-pods                                            []                  []               [get list watch]
-                                                [/api/*]            []               [get]
+NAME                 PROVISIONER             RECLAIMPOLICY   VOLUMEBINDINGMODE      ALLOWVOLUMEEXPANSION   AGE
+standard (default)   rancher.io/local-path   Delete          WaitForFirstConsumer   false                  7h26m
 ...
+deployment.apps/local-path-provisioner   1/1     1            1           7h26m
+configmap/local-path-config   4      7h26m
 ```
 
-The Role's rules plus a few that every authenticated identity gets (self-subject reviews, discovery URLs). A **Role** is a list of allowed verbs on resources in one namespace; a **RoleBinding** gives it to subjects. There is no "deny": RBAC only adds permissions.
+One class, `standard`, marked default: a claim without `storageClassName` gets it. The provisioner (`rancher.io/local-path`) runs as a Deployment and creates each volume as a directory on a node; its ConfigMap says where. `Delete` means the volume goes when its claim goes; `WaitForFirstConsumer` is explained next.
 
-**2.2 Use it for real, with a short-lived token.**
-
-```bash
-TOKEN=$(kubectl -n storefront create token deployer --duration=1h)
-echo $TOKEN | cut -d. -f2 | base64 -d 2>/dev/null | jq '{sub, aud, exp: (.exp|todate)}'
-kubectl --token=$TOKEN auth whoami | head -2
-```
-
-**Expected:**
-
-```
-{
-  "sub": "system:serviceaccount:storefront:deployer",
-  "aud": [
-    "https://kubernetes.default.svc.cluster.local"
-  ],
-  "exp": "2026-12-04T00:36:47Z"
-}
-ATTRIBUTE   VALUE
-Username    kubernetes-admin
-```
-
-The token is a JWT for the ServiceAccount, valid 1 hour. But `whoami` with `--token` still says **kubernetes-admin**: your kubeconfig user also has a client certificate, kubectl presents it during the TLS handshake, and the API server authenticates the certificate first. Tested this way, the deployer would seem to have every right. Put the token in a kubeconfig user of its own:
-
-```bash
-kubectl config set-credentials deployer --token=$TOKEN
-kubectl config set-context deployer@lab --cluster=kind-lab --user=deployer --namespace=storefront
-kubectl --context deployer@lab auth whoami | head -2
-kubectl --context deployer@lab create deployment hello --image=docker.io/library/nginx:stable
-kubectl --context deployer@lab rollout status deploy/hello
-kubectl --context deployer@lab get secrets
-kubectl --context deployer@lab get nodes
-```
-
-**Expected:**
-
-```
-Username    system:serviceaccount:storefront:deployer
-deployment.apps/hello created
-deployment "hello" successfully rolled out
-Error from server (Forbidden): secrets is forbidden: User "system:serviceaccount:storefront:deployer" cannot list resource "secrets" in API group "" in the namespace "storefront"
-Error from server (Forbidden): nodes is forbidden: User "system:serviceaccount:storefront:deployer" cannot list resource "nodes" in API group "" at the cluster scope
-```
-
-Read the error: it names the identity, verb, resource and namespace (or cluster scope), exactly what a missing rule needs. Check `auth whoami` whenever a permission test surprises you.
-
-**Why it matters:** a CI/CD system (or Argo CD on Day 5) should never hold your admin kubeconfig. Give it a ServiceAccount scoped to the namespaces it deploys to, with short-lived tokens (`kubectl create token`, or OIDC federation from GitHub Actions/OCI DevOps) instead of long-lived secrets.
-
-## Exercise 3: A human user with a client certificate (4.3)
-
-**Where:** kind, whatever your track
-
-*In the story:* a new colleague, Jane, needs read access with her own name on it, not a shared admin file.
-
-```bash
-openssl genrsa -out jane.key 2048
-openssl req -new -key jane.key -out jane.csr -subj "/CN=jane/O=dev"
-cat <<EOF | kubectl apply -f -
-apiVersion: certificates.k8s.io/v1
-kind: CertificateSigningRequest
-metadata: {name: jane}
-spec:
-  request: $(base64 -w0 < jane.csr)
-  signerName: kubernetes.io/kube-apiserver-client
-  expirationSeconds: 86400
-  usages: [client auth]
-EOF
-kubectl get csr jane
-kubectl certificate approve jane
-kubectl get csr jane -o jsonpath='{.status.certificate}' | base64 -d > jane.crt
-openssl x509 -in jane.crt -noout -subject -issuer -enddate
-```
-
-**Expected:**
-
-```
-NAME   AGE   SIGNERNAME                            REQUESTOR          REQUESTEDDURATION   CONDITION
-jane   0s    kubernetes.io/kube-apiserver-client   kubernetes-admin   24h                 Pending
-certificatesigningrequest.certificates.k8s.io/jane approved
-subject=O=dev, CN=jane
-issuer=CN=kubernetes
-notAfter=Dec  4 23:32:13 2026 GMT
-```
-
-The CSR goes from `Pending` to `Approved,Issued` (`kubectl get csr jane` again shows it). The certificate is issued by the cluster CA (`CN=kubernetes`) and valid 24 hours. **CN becomes the user name, O the group.**
-
-```bash
-kubectl config set-credentials jane --client-key=jane.key --client-certificate=jane.crt --embed-certs
-kubectl config set-context jane@lab --cluster=kind-lab --user=jane --namespace=storefront
-kubectl --context jane@lab get pods
-kubectl create rolebinding dev-view --clusterrole=view --group=dev -n storefront
-kubectl --context jane@lab get pods
-kubectl --context jane@lab auth whoami
-```
-
-**Expected:**
-
-```
-Error from server (Forbidden): pods is forbidden: User "jane" cannot list resource "pods" in API group "" in the namespace "storefront"
-rolebinding.rbac.authorization.k8s.io/dev-view created
-NAME                     READY   STATUS    RESTARTS   AGE
-hello-77f4776d96-67l5d   1/1     Running   0          2m
-Username   jane
-Groups     [dev system:authenticated]
-```
-
-First `Forbidden`: Jane is authenticated, not authorized. Then the Pod list, once the **group** `dev` has `view` in `storefront`. Binding groups rather than users means onboarding someone is just issuing them a credential with the right group.
-
-**Why certificates are a poor fit for people:** they can't be revoked before they expire (Kubernetes has no CRL), and anyone with the key is Jane. Real clusters use OIDC (Keycloak in M14, OCI IAM on OKE) with short-lived tokens. Keep client certificates for break-glass admin access.
-
-## Exercise 4: A Pod that calls the API (4.3)
+## Exercise 2: A claim from Pending to Bound (3.6)
 
 **Where:** your track (kind or OKE)
 
-*In the story:* some of the shop's own Pods call the API. Give them the least they need, and see the token they carry.
-
-> **On OKE:** `oke-yaml 02-pod-reader.yaml | kubectl apply -f -`, and drop `-n storefront` from the commands. The Pod's token is the same kind of projected token; only the issuer (`iss`) is OKE's.
-
-```bash
-kubectl apply -f 02-pod-reader.yaml
-kubectl -n storefront wait --for=condition=Ready pod/inspector
-kubectl -n storefront exec inspector -- ls /var/run/secrets/kubernetes.io/serviceaccount/
-kubectl -n storefront exec inspector -- sh -c 'T=$(cat /var/run/secrets/kubernetes.io/serviceaccount/token); \
-  curl -s --cacert /var/run/secrets/kubernetes.io/serviceaccount/ca.crt -H "Authorization: Bearer $T" \
-  https://kubernetes.default.svc/api/v1/namespaces/storefront/pods | grep -o "\"kind\": \"PodList\""'
-kubectl -n storefront exec inspector -- sh -c 'T=$(cat /var/run/secrets/kubernetes.io/serviceaccount/token); \
-  curl -s -o /dev/null -w "%{http_code}\n" --cacert /var/run/secrets/kubernetes.io/serviceaccount/ca.crt -H "Authorization: Bearer $T" \
-  https://kubernetes.default.svc/api/v1/namespaces/storefront/secrets'
-kubectl -n storefront get pod inspector -o jsonpath='{.spec.volumes[0].projected.sources[0].serviceAccountToken}{"\n"}'
-kubectl -n storefront exec inspector -- cat /var/run/secrets/kubernetes.io/serviceaccount/token | cut -d. -f2 | base64 -d 2>/dev/null | jq -c '{sub, exp: (.exp|todate), pod: .["kubernetes.io"].pod.name}'
-```
-
-**Expected:**
-
-```
-ca.crt
-namespace
-token
-"kind": "PodList"
-403
-{"expirationSeconds":3607,"path":"token"}
-{"sub":"system:serviceaccount:storefront:inspector","exp":"2027-12-03T23:37:23Z","pod":"inspector"}
-```
-
-The Pod list works (ClusterRole `view` bound in `storefront`); Secrets give `403` (`view` deliberately excludes Secrets). The token is **projected** and **bound** to this Pod: useless once the Pod is deleted. It asks for 3607 seconds, yet `exp` is a year away: the API server extends projected tokens by default (`--service-account-extend-token-expiration`) so that old clients which never re-read the file keep working, and it logs any use after the first hour. The kubelet still refreshes the file well before that: once 80% of the requested lifetime has passed (about 48 minutes here).
-
-**Why it matters:** every Pod gets a token by default, even if it never calls the API. For workloads that don't need it set `automountServiceAccountToken: false`: one less credential to steal if the container is compromised. On OKE, the same projected tokens are what **workload identity** exchanges for OCI credentials (no API keys in Pods).
-
-## Exercise 5: Built-in and aggregated ClusterRoles
-
-**Where:** kind, whatever your track
-
-*In the story:* how the built-in roles grow when you add a new kind of object.
-
-```bash
-kubectl get clusterrole view edit admin cluster-admin
-kubectl get clusterrole view -o jsonpath='{.aggregationRule}{"\n"}' | jq .
-kubectl describe clusterrole view | grep -E 'secrets|pods ' 
-kubectl get clusterrole edit -o yaml | grep -B2 -A2 'secrets' | head
-kubectl get clusterrole -l rbac.authorization.k8s.io/aggregate-to-view=true -o name
-```
-
-**Expected:** the four roles exist; `view`'s aggregation rule is `{"clusterRoleSelectors":[{"matchLabels":{"rbac.authorization.k8s.io/aggregate-to-view":"true"}}]}`; `describe` lists `pods [get list watch]` and no `secrets`; `edit` lists `secrets`; and two roles carry the label: `system:aggregate-to-view` and `system:metrics-server-aggregated-reader`.
-
-`view`, `edit` and `admin` are **aggregated**: their rules are collected from other ClusterRoles carrying labels like `rbac.authorization.k8s.io/aggregate-to-view: "true"`, so add-ons can extend them: Metrics Server (M5) added `pods.metrics.k8s.io` to `view` this way, and KEDA, Istio and Argo CD do the same. `view` has no Secrets; `edit` can read and write them, which is why `edit` effectively includes reading every ServiceAccount token in the namespace.
-
-## Exercise 6: NetworkPolicy (4.3)
-
-**Where:** your track (kind or OKE)
-
-*In the story:* the second finding: "every service can reach Redis". Only the storefront may.
+*In the story:* follow one claim from request to disk, and see where the data really lives.
 
 > **On OKE:**
-> - Start from a namespace with nothing else running: `default-deny` cuts off **every** Pod in your namespace, not only this exercise's.
-> - `oke-yaml 03-netpol-app.yaml | kubectl apply -f -` and later `oke-yaml 04-netpol.yaml | kubectl apply -f -`; drop `-n shop`, and write `backend` for `backend.shop`.
-> - Skip the `outsider` lines: you have no second namespace. (Another student's namespace would do, with their permission; it's blocked the same way.)
-> - The class cluster enforces NetworkPolicy with Calico in policy-only mode next to Flannel. If `intruder` still gets `PONG` after `04-netpol.yaml`, tell the instructor: with Flannel alone, OKE stores the policies and enforces none of them, which is worth knowing before an audit.
+> - Apply with `oke-yaml`: `yq 'select(.kind=="PersistentVolumeClaim")' 01-pvc-pod.yaml | kubectl apply -f -` as written, then `oke-yaml 01-pvc-pod.yaml | kubectl apply -f -`.
+> - The PV is a real OCI block volume: **50 GB**, not 1 GiB (OCI's minimum: `kubectl get pv` shows it), and it costs money while it exists. Its OCID is in `kubectl get pv $PV -o jsonpath='{.spec.csi.volumeHandle}'`. There's no host path to read and no `podman exec`.
+> - The move test is the opposite of kind's, and it's the point of the exercise. Instead of `cordon` (kind only), pin the Pod to another node:
+>
+>   ```bash
+>   kubectl delete pod writer
+>   export OTHER=$(kubectl get nodes -o name | grep -v "$NODE" | head -1 | cut -d/ -f2)
+>   oke-yaml 01-pvc-pod.yaml | yq '(select(.kind=="Pod").spec.nodeSelector) = {"kubernetes.io/hostname": strenv(OTHER)}' | kubectl apply -f -
+>   kubectl wait --for=condition=Ready pod/writer --timeout=3m; kubectl exec writer -- cat /data/log.txt
+>   ```
+>
+>   The old lines are there, written on another node: the volume detached and attached to the new node (about a minute). A network disk can follow its Pod within one availability domain.
 
-**6.1 Wide open first.**
-
-```bash
-kubectl apply -f 03-netpol-app.yaml
-kubectl -n shop wait --for=condition=Ready pod/frontend pod/intruder --timeout=90s
-kubectl -n shop rollout status deploy/backend
-until kubectl -n shop exec frontend -- redis-cli -h backend PING; do sleep 1; done
-kubectl -n shop exec intruder -- redis-cli -h backend PING
-kubectl -n default run outsider --image=docker.io/library/redis:7 -- sleep infinity
-kubectl -n default wait --for=condition=Ready pod/outsider
-kubectl -n default exec outsider -- redis-cli -h backend.shop PING
-```
-
-**Expected:** three `PONG`s. The first one may follow a `Could not connect to Redis at backend:6379: Connection refused`: for a second after the backend is Ready, kube-proxy's rules for the Service have no endpoint yet and reject the connection (M9); the loop retries. By default every Pod can reach every other Pod in the cluster, across namespaces.
-
-**6.2 Default deny, then allow exactly what's needed.**
+**2.1 WaitForFirstConsumer.**
 
 ```bash
-cat 04-netpol.yaml
-kubectl apply -f 04-netpol.yaml
-kubectl -n shop get networkpolicy
-kubectl -n shop exec frontend -- redis-cli -h backend PING
-kubectl -n shop exec intruder -- timeout 5 redis-cli -h backend PING; echo "exit $?"
-kubectl -n default exec outsider -- timeout 5 redis-cli -h backend.shop PING; echo "exit $?"
-kubectl -n shop exec frontend -- timeout 5 redis-cli -h kube-dns.kube-system PING; echo "exit $?"
+yq 'select(.kind=="PersistentVolumeClaim")' 01-pvc-pod.yaml | kubectl apply -f -
+kubectl get pvc data
+kubectl describe pvc data | tail -3
 ```
 
 **Expected:**
 
 ```
-NAME                    POD-SELECTOR    AGE
-allow-dns               <none>          0s
-backend-from-frontend   tier=backend    0s
-default-deny            <none>          0s
-frontend-to-backend     tier=frontend   0s
-PONG
-command terminated with exit code 124
-exit 124
-command terminated with exit code 124
-exit 124
-command terminated with exit code 124
-exit 124
+NAME   STATUS    VOLUME   CAPACITY   ACCESS MODES   STORAGECLASS   VOLUMEATTRIBUTESCLASS   AGE
+data   Pending                                      standard       <unset>                 0s
+  Normal  WaitForFirstConsumer  0s    persistentvolume-controller  waiting for first consumer to be created before binding
 ```
 
-`PONG` only from `frontend`. `intruder` and `outsider` time out (`exit 124` from `timeout`): their packets are dropped, not refused. `frontend` can resolve names (DNS is allowed) but can't open anything else: the last test, to CoreDNS on port 6379, times out too.
+Nothing is created until a Pod needs the claim, so the volume can be made on the node the scheduler picks for that Pod. With `Immediate` binding, the volume would be created first, possibly on a node the Pod can't use.
 
-| Policy | Selects | Effect |
-|---|---|---|
-| `default-deny` | every Pod in `shop` | nothing in, nothing out, unless another policy allows it |
-| `allow-dns` | every Pod in `shop` | egress to CoreDNS on 53 |
-| `backend-from-frontend` | backend | ingress from frontend Pods on 6379 |
-| `frontend-to-backend` | frontend | egress to backend Pods on 6379 |
+**2.2 Add the Pod.**
 
-Policies are **additive allow-lists** per Pod: once any policy selects a Pod for a direction, only what some policy allows gets through. Both ends need a matching rule (egress on the client, ingress on the server) when both are under default deny.
+```bash
+kubectl apply -f 01-pvc-pod.yaml
+kubectl wait --for=condition=Ready pod/writer
+kubectl get pvc data; kubectl get pv
+PV=$(kubectl get pvc data -o jsonpath='{.spec.volumeName}')
+kubectl get pv $PV -o jsonpath='{.spec.hostPath.path}{"\n"}{.spec.nodeAffinity.required.nodeSelectorTerms[0].matchExpressions[0].values[0]}{"\n"}'
+NODE=$(kubectl get pod writer -o jsonpath='{.spec.nodeName}'); echo "writer runs on $NODE"
+DIR=$(kubectl get pv $PV -o jsonpath='{.spec.hostPath.path}'); echo $DIR
+podman exec $NODE cat $DIR/log.txt
+```
 
-**Why it matters:** NetworkPolicy is enforced by the **CNI plugin**, not by Kubernetes itself. kindnet (kind's CNI) enforces it, as you just saw; on OKE, flannel does **not**, so you install Calico to enforce NetworkPolicy (Oracle documents this setup). The OCI VCN-Native Pod Networking CNI gives Pods VCN IP addresses, so network security groups (NSGs) can filter their traffic, but that is coarse filtering at the VCN level, not NetworkPolicy. A NetworkPolicy object on a cluster whose CNI ignores it is silently a no-op.
+**Expected** (the Pod is Ready in about 8 seconds):
+
+```
+NAME   STATUS   VOLUME                                     CAPACITY   ACCESS MODES   STORAGECLASS   ...
+data   Bound    pvc-ed9ad37e-66ed-4f96-afce-dea1fc3fc235   1Gi        RWO            standard       ...
+NAME                                       CAPACITY   ACCESS MODES   RECLAIM POLICY   STATUS   CLAIM          ...
+pvc-ed9ad37e-66ed-4f96-afce-dea1fc3fc235   1Gi        RWO            Delete           Bound    default/data   ...
+/var/local-path-provisioner/pvc-ed9ad37e-66ed-4f96-afce-dea1fc3fc235_default_data
+lab-worker
+writer runs on lab-worker
+/var/local-path-provisioner/pvc-ed9ad37e-66ed-4f96-afce-dea1fc3fc235_default_data
+23:22:23 written by writer on lab-worker
+```
+
+The claim is `Bound` to a PV named `pvc-<claim uid>`, created on demand. The PV is a directory on the node that runs `writer`, and it carries a **node affinity** for that node. The file is visible from the node itself: no magic, just a directory.
+
+**2.3 Data survives the Pod, and pins it.**
+
+```bash
+kubectl delete pod writer
+kubectl cordon $NODE
+kubectl apply -f 01-pvc-pod.yaml
+sleep 10; kubectl get pod writer
+kubectl describe pod writer | grep -A3 Events | tail -2
+kubectl uncordon $NODE
+kubectl wait --for=condition=Ready pod/writer
+kubectl exec writer -- cat /data/log.txt
+```
+
+**Expected:**
+
+```
+writer   0/1     Pending   0          10s
+  Warning  FailedScheduling  10s   default-scheduler  0/4 nodes are available: 1 node(s) had untolerated taint(s), 1 node(s) were unschedulable, 2 node(s) didn't match PersistentVolume's node affinity. ...
+node/lab-worker uncordoned
+pod/writer condition met
+23:22:23 written by writer on lab-worker
+23:23:14 written by writer on lab-worker
+```
+
+Read the scheduler's message node by node: the control plane has a taint, `lab-worker` is cordoned, and the other two workers don't match the **volume's** node affinity. The new Pod may only run where its data is. After `uncordon` it starts within 2 seconds on the same node, and `log.txt` has **two** lines: the data outlived the first Pod.
+
+**Why it matters:** node-local storage is fast and simple, but a Pod using it can never move to another node, and if the node dies the data is gone. Network storage (on OKE: OCI Block Volume through the `oci-bv` StorageClass, or File Storage for `ReadWriteMany`) detaches from one node and attaches to another, so Pods can move. Choose per workload.
+
+## Exercise 3: What happens on delete (3.6)
+
+**Where:** kind, whatever your track
+
+*In the story:* before you promise the orders team their data is safe, know what deleting a claim does to it.
+
+```bash
+kubectl patch pv $PV -p '{"spec":{"persistentVolumeReclaimPolicy":"Retain"}}'
+kubectl delete pod writer; kubectl delete pvc data
+kubectl get pv $PV
+podman exec $NODE ls $DIR
+```
+
+**Expected:**
+
+```
+NAME                                       CAPACITY   ACCESS MODES   RECLAIM POLICY   STATUS     CLAIM          ...
+pvc-ed9ad37e-66ed-4f96-afce-dea1fc3fc235   1Gi        RWO            Retain           Released   default/data   ...
+log.txt
+```
+
+The PV stays, `Released`, and the directory with `log.txt` is still on the node. With the class default (`Delete`), the PV and the directory would be gone seconds after the claim.
+
+A Released PV is **not** reused automatically: its `claimRef` still names the deleted claim, so that someone else's new claim can't get your data by accident. To reuse it on purpose, an admin clears the `claimRef`; to throw it away, deletes the PV (and, for `Retain`, the underlying storage by hand).
+
+```bash
+kubectl delete pv $PV
+podman exec $NODE rm -rf $DIR          # Retain: the storage itself is yours to remove
+```
+
+## Exercise 4: StatefulSets (3.7)
+
+**Where:** your track (kind or OKE)
+
+*In the story:* PostgreSQL for the orders team, with a disk of its own per replica.
+
+> **On OKE:**
+> - `oke-yaml 02-postgres.yaml | kubectl apply -f -`, and `--image=$(oke-yaml --image docker.io/library/postgres:16)` for `psql`.
+> - Two replicas means two 50 GB block volumes. Your quota allows 3 claims and 200 Gi in all, so delete Exercise 2's claim first: `kubectl delete pod writer; kubectl delete pvc data`.
+> - `kubectl delete pod pg-0` takes longer than on kind (about a minute): the new Pod may land on another node, and its volume follows it there.
+
+**4.1 Create it.**
+
+```bash
+kubectl create secret generic pg --from-literal=password="$(openssl rand -hex 12)"
+cat 02-postgres.yaml
+kubectl apply -f 02-postgres.yaml
+kubectl get pods -l app=pg -w            # Ctrl+C when pg-1 is Running
+kubectl get pvc
+```
+
+**Expected** (both Ready in about 15 seconds): `pg-0` starts first and must be **Ready** before `pg-1` is even created (`podManagementPolicy: OrderedReady`, the default). Measured: `pg-0` started 23:23:57 and was Ready at 23:24:01; `pg-1` started at 23:24:05. Two claims, one per replica, made from the `volumeClaimTemplates`:
+
+```
+data-pg-0   Bound    pvc-5050f010-…   1Gi   RWO   standard   14s
+data-pg-1   Bound    pvc-f994a16a-…   1Gi   RWO   standard   7s
+```
+
+**4.2 Stable names.**
+
+```bash
+kubectl run psql --rm -it --image=docker.io/library/postgres:16 --restart=Never \
+  --env=PGPASSWORD="$(kubectl get secret pg -o jsonpath='{.data.password}' | base64 -d)" -- sh
+# inside:
+getent hosts pg-0.pg pg-1.pg
+psql -h pg-0.pg -U postgres -c "CREATE TABLE notes(t text); INSERT INTO notes VALUES ('kept on pg-0');"
+psql -h pg-1.pg -U postgres -c "SELECT count(*) FROM pg_tables WHERE tablename='notes';"
+exit
+```
+
+**Expected:**
+
+```
+10.244.4.82     pg-0.pg.default.svc.cluster.local
+10.244.2.85     pg-1.pg.default.svc.cluster.local
+CREATE TABLE
+INSERT 0 1
+ count
+-------
+     0
+```
+
+Each Pod has its own DNS name through the headless Service `pg`. The table exists on `pg-0` only (`count` is `0` on `pg-1`): these are two separate databases. A StatefulSet gives identity and storage; **replication is the application's job** (or an operator's: CloudNativePG, MySQL Operator, Oracle's operators).
+
+**4.3 Same name, same disk, after a crash.**
+
+```bash
+kubectl get pod pg-0 -o jsonpath='{.metadata.uid}{"\n"}'
+kubectl delete pod pg-0
+kubectl wait --for=condition=Ready pod/pg-0 --timeout=120s
+kubectl get pod pg-0 -o jsonpath='{.metadata.uid}{"\n"}'
+kubectl exec pg-0 -- psql -U postgres -tc "SELECT t FROM notes;"
+```
+
+**Expected:** two different UIDs (`8e6458b0-…`, then `be369755-…`): it's a new Pod, with the **same name** and the same claim `data-pg-0`, so ` kept on pg-0` is still there. It was Ready again about 1 second after `kubectl delete` returned.
+
+**4.4 Scale down and up.**
+
+```bash
+kubectl scale sts pg --replicas=1
+kubectl wait --for=delete pod/pg-1 --timeout=60s     # a few seconds: PostgreSQL shuts down cleanly
+kubectl get pods -l app=pg; kubectl get pvc
+kubectl scale sts pg --replicas=2 && kubectl rollout status sts/pg
+kubectl get pod pg-1 -o jsonpath='{.spec.volumes[0].persistentVolumeClaim.claimName}{"\n"}'
+```
+
+**Expected:** only `pg-0` left (the highest ordinal goes first), but both claims still `Bound`: `data-pg-1` stays (`whenScaled: Retain`) and is reattached when `pg-1` comes back.
+
+**Why it matters:** Deployments treat Pods as interchangeable; StatefulSets give each one an ordinal, a stable network name and its own disk, and change them in order. That's what clustered software (databases, Kafka, ZooKeeper, etcd) needs to find its peers and its data.
+
+## Exercise 5: Local vs network storage (3.8, discussion)
+
+**Where:** no cluster needed
+
+*In the story:* your recommendation to the orders team: which storage, at what price.
+
+| | Local (kind's `standard`, node disks) | OCI Block Volume (`oci-bv` on OKE) | OCI File Storage (FSS CSI) |
+|---|---|---|---|
+| Access mode | ReadWriteOnce | ReadWriteOnce | ReadWriteMany |
+| Pod can move to another node | no (node affinity) | yes: detach, then attach | yes: mounted everywhere |
+| Survives node loss | no | yes | yes |
+| Grow online | no | yes (never shrink) | n/a (file system grows) |
+| Typical use | caches, scratch, lab clusters | databases, StatefulSets | shared content, legacy apps |
+
+The objects you used (PVC, StorageClass, `volumeClaimTemplates`) are the same on OKE; only the StorageClass changes.
 
 ## Break-fix challenge
 
-**Where:** your track (kind or OKE)
+**Where:** kind, whatever your track
 
-*In the story:* after a policy "clean-up", the storefront can't find Redis any more.
-
-> **On OKE:** drop `-n shop`. The break-fix only breaks where NetworkPolicy is enforced (see Exercise 6).
+*In the story:* a team's copied manifest asks for a StorageClass this cluster doesn't have.
 
 ```bash
-kubectl -n shop delete networkpolicy allow-dns
-kubectl -n shop exec frontend -- timeout 10 redis-cli -h backend PING; echo "exit $?"
+kubectl apply -f 03-broken-pvc.yaml
+sleep 20; kubectl get pod fastapp; kubectl get pvc fastdata
 ```
 
-The frontend can no longer reach the backend (`exit 124` after 10 seconds), although `backend-from-frontend` and `frontend-to-backend` are unchanged. Explain why, and fix it **without** using an IP address.
+The Pod never starts (`Pending` after 20 seconds, and so is the claim). Find out why using `kubectl describe` on the Pod and the claim, and make it run **without** creating a new StorageClass.
 
 <details><summary>Hint, then the fix</summary>
 
-`redis-cli -h backend` has to resolve `backend` first, and DNS (UDP/TCP 53 to CoreDNS in `kube-system`) is egress like anything else. Under default deny, no DNS means no connection, whatever the other policies say. `kubectl -n shop exec frontend -- timeout 5 getent hosts backend` times out too, while the same `PING` to the Service's ClusterIP (`kubectl -n shop get svc backend`) answers `PONG`. Put the DNS policy back: `kubectl apply -f 04-netpol.yaml`. "Default deny broke everything" is almost always DNS.
+The Pod's event: `0/4 nodes are available: pod has unbound immediate PersistentVolumeClaims`. The claim's event: `ProvisioningFailed … storageclass.storage.k8s.io "fast-ssd" not found`. A claim's `storageClassName` is immutable, so delete and recreate it with the class that exists (or with no `storageClassName`, which picks the default):
+
+```bash
+kubectl delete -f 03-broken-pvc.yaml
+yq '(select(.kind=="PersistentVolumeClaim").spec.storageClassName) = "standard"' 03-broken-pvc.yaml | kubectl apply -f -
+kubectl wait --for=condition=Ready pod/fastapp
+```
+
+The Pod is Ready about 8 seconds later.
 
 </details>
 
-**Close the ticket (KG-112):** answer both audit findings with evidence: `kubectl auth can-i --list --as=$SA` for the pipeline (Exercise 2), and the three `redis-cli` results after `04-netpol.yaml` (Exercise 6).
+**Close the ticket (KG-112):** give the orders team PostgreSQL with its own disk per replica that survives a Pod restart (Exercise 4), and your storage choice with its price from Exercise 5.
+
+## End of Day 3 at Kestrel Goods
+
+> Orders now survive a restart. Then compliance writes: "The external auditors arrive tomorrow at 9. Their first question is always the same: who, and what, can do what in your cluster? And where are the passwords kept?"
+>
+> **Tomorrow's first ticket:** KG-113.
 
 ## Clean-up
 
 ```bash
-kubectl -n default delete pod outsider
-kubectl delete ns shop storefront
-kubectl delete csr jane
-kubectl config delete-context jane@lab; kubectl config delete-user jane
-kubectl config delete-context deployer@lab; kubectl config delete-user deployer
-rm -f jane.key jane.csr jane.crt
-kubectl config current-context
+kubectl delete pod fastapp --ignore-not-found; kubectl delete pvc fastdata --ignore-not-found
+kubectl delete -f 02-postgres.yaml
+kubectl delete pvc data-pg-0 data-pg-1 --ignore-not-found
+kubectl delete secret pg
+kubectl get pvc,pv
 ```
 
-> **On OKE:** in context `oke`: `oke-yaml 04-netpol.yaml 03-netpol-app.yaml 02-pod-reader.yaml 01-storefront.yaml | kubectl delete --ignore-not-found -f -`, `kubectl delete deploy hello --ignore-not-found` and `kubectl config delete-context deployer@oke`. Skip the namespace and CSR lines there.
+> **On OKE:** in context `oke`: `oke-yaml 02-postgres.yaml | kubectl delete -f -`, `kubectl delete pvc data data-pg-0 data-pg-1 --ignore-not-found` and `kubectl delete secret pg`. Then `kubectl get pvc`: it must say **No resources found**. A claim left behind is a block volume the course keeps paying for.
 
-**Expected** (about 45 seconds): the last line says `kind-lab`. Deleting a namespace deletes its Roles, RoleBindings, ServiceAccounts (and their tokens) and NetworkPolicies with it.
+**Expected:** for a few seconds the PVs show `Released` while the provisioner removes their directories (class policy `Delete`), then `No resources found`. StatefulSet claims are **not** deleted with the StatefulSet (`whenDeleted: Retain`): you delete them yourself, on purpose.
 
 ## Troubleshooting
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
-| A ServiceAccount token seems to have admin rights | `kubectl --token=…` still sends your admin client certificate | `kubectl --token=… auth whoami`; use a kubeconfig user with only the token |
-| `can-i` says `yes` but the real call is `Forbidden` | you tested a different namespace or subresource (`pods/log`, `pods/exec`) | `kubectl auth can-i --list -n <ns> --as=<subject>` |
-| `error: You must be logged in to the server (Unauthorized)` with `--token` | token expired, or copied with a line break | create a new one |
-| CSR stays `Pending` | not approved yet | `kubectl certificate approve jane` |
-| `jane@lab` uses your admin rights | context points at the wrong user | `kubectl config view --minify --context jane@lab` |
-| NetworkPolicy has no effect | the CNI doesn't enforce it, or the policy's `podSelector` matches nothing | `kubectl -n shop describe networkpolicy`; check labels |
-| Everything times out after default deny | DNS egress missing | the `allow-dns` policy |
-| `Connection refused` from `backend` right after apply | Redis not listening yet | `kubectl -n shop rollout status deploy/backend` (it has a readiness probe) |
+| PVC `Pending` forever with a Pod waiting | wrong `storageClassName`, or no default class | `kubectl describe pvc`; `kubectl get sc` |
+| Pod `Pending`: `volume node affinity conflict` | local volume's node is cordoned, NotReady or gone | uncordon it; with a dead node the data is lost (local storage) |
+| `pg-1` never starts | `pg-0` not Ready (OrderedReady) | `kubectl logs pg-0`; check the Secret `pg` |
+| `psql: could not translate host name "pg-0.pg"` | headless Service missing or wrong `serviceName` | `kubectl get svc pg` |

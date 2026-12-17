@@ -188,7 +188,7 @@ spec:
 | 1 | path `/v2…`, rewritten to `/` | Anyone who can't easily set a header, e.g. a quick check in a browser |
 | 2 | path `/`, 90/10 | Everyone else: a random 10% of real traffic gets the canary |
 
-**Which rule wins?** Not the order in the file. The Gateway API defines precedence: an exact path beats a prefix, a longer prefix beats a shorter one, and with the same path, more header matches win. So `/v2` (rule 1) and `/` plus a header (rule 0) are both checked before the plain `/` (rule 2). (Istio's VirtualService in M10 is different: there the first matching route in the list wins.)
+**Which rule wins?** Not the order in the file. The Gateway API defines precedence: an exact path beats a prefix, a longer prefix beats a shorter one, and with the same path, more header matches win. So `/v2` (rule 1) and `/` plus a header (rule 0) are both checked before the plain `/` (rule 2). (Istio's VirtualService in M11 is different: there the first matching route in the list wins.)
 
 ### 01-app.yaml (what the routes point at)
 

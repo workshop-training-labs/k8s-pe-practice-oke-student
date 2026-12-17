@@ -50,11 +50,11 @@ Every exercise starts with a **Where:** line:
 | your track (kind or OKE) | kind track: `kind-lab`. OKE track: `oke`; an **On OKE** note shows any step that differs |
 | kind, whatever your track | `kind-lab`: it needs a whole cluster (nodes, cluster-wide objects or installs). OKE-track students keep their kind cluster for these |
 | OKE, whatever your track | `oke`: it exists only on OCI |
-| kind and OKE side by side | both: every command names its cluster with `--context` (Module 4) |
+| kind and OKE side by side | both: every command names its cluster with `--context` (Module 20) |
 | no cluster needed | reading or discussion |
 
 - **OKE track, Module 2:** do Exercise 1, then Exercises 8 and 9 (connect to OKE, push your image to OCIR), then go back to Exercise 2.
-- **Swap after Module 10:** the tracks swap once; the instructor tells you when.
+- **Swap after Module 11:** the tracks swap once; the instructor tells you when.
 - **Switching:** to kind at any time; to OKE, ask the instructor first (the OKE cluster has room for about half the class).
 
 ## 4. Rules that save time

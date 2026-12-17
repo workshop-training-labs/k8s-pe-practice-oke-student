@@ -221,7 +221,7 @@ fluent-bit   4         4         4       4            4           <none>        
 4
 ```
 
-A **DaemonSet** (M6) puts one agent on every node, including the control plane thanks to the toleration. Each agent tails `/var/log/containers/*.log` on its own node, mounted from the host. Three stages: **input** (tail, CRI parser; `Refresh_Interval 5` looks for new log files every 5 seconds instead of the default 60), **filter** (`kubernetes`: asks the API server for the Pod's labels and namespace), **output** (forward to the sink).
+A **DaemonSet** (M5) puts one agent on every node, including the control plane thanks to the toleration. Each agent tails `/var/log/containers/*.log` on its own node, mounted from the host. Three stages: **input** (tail, CRI parser; `Refresh_Interval 5` looks for new log files every 5 seconds instead of the default 60), **filter** (`kubernetes`: asks the API server for the Pod's labels and namespace), **output** (forward to the sink).
 
 **4.3 The same request, enriched.**
 
@@ -286,7 +286,7 @@ No commands: a short discussion with the slide.
 | Signal | Answers | Typical tools |
 |---|---|---|
 | Logs | what happened, in detail, for one request | Fluent Bit → OCI Logging, OpenSearch, Loki |
-| Metrics | how much, how often, over time; alerting | Prometheus, OCI Monitoring (Metrics Server from M7 is only for autoscaling) |
+| Metrics | how much, how often, over time; alerting | Prometheus, OCI Monitoring (Metrics Server from M6 is only for autoscaling) |
 | Traces | where the time went across services | OpenTelemetry → Jaeger, Tempo, OCI APM |
 
 Start from a metric alert ("error rate up"), jump to traces to find the slow or failing service, then to logs for the exact request. OpenTelemetry collects all three with one agent.

@@ -307,7 +307,7 @@ With **prune**, an object removed from Git is removed from the cluster. Without 
 
 **Where:** kind, whatever your track
 
-*In the story:* the Black Friday autoscaler (Module 7) and Git must not fight over the replica count.
+*In the story:* the Black Friday autoscaler (Module 6) and Git must not fight over the replica count.
 
 **5.1 An HPA fights the Git value.** Enable the chart's HPA, and keep `replicas` in the Deployment on purpose:
 
@@ -400,7 +400,7 @@ shop-web-b8f589664-pm9jz    1/1     Running            0          2m30s
 shop-web-b8f589664-wm7rb    1/1     Running            0          2m30s
 ```
 
-Synced, because the cluster matches Git: Git is wrong. The new Pod can't pull `localhost/web:9.9`, while the old Pods keep serving because the rollout waits for readiness (M5). Health stays `Progressing` until the Deployment's progress deadline (10 minutes by default), then turns `Degraded`.
+Synced, because the cluster matches Git: Git is wrong. The new Pod can't pull `localhost/web:9.9`, while the old Pods keep serving because the rollout waits for readiness (M4). Health stays `Progressing` until the Deployment's progress deadline (10 minutes by default), then turns `Degraded`.
 
 **6.2 The GitOps way: `git revert`.**
 
@@ -473,13 +473,13 @@ An **AppProject** limits which repositories, clusters, namespaces and resource k
 
 **Where:** watch the instructor
 
-*In the story:* staff sign in to Argo CD with the company directory from Module 14.
+*In the story:* staff sign in to Argo CD with the company directory from Module 15.
 
 *The instructor runs this on the instructor VM after Exercise 7, about 10 minutes. You watch; the files are in `sso/` if you want to repeat it after the course.*
 
-So far everyone logs in to Argo CD as `admin`. In a team, people log in with their company identity, and **groups** from the identity provider decide what each person may do. The demo uses Keycloak from M14, with a realm `shop` and two users: **alice** in group `shop-admins` and **carol** in group `shop-staff`.
+So far everyone logs in to Argo CD as `admin`. In a team, people log in with their company identity, and **groups** from the identity provider decide what each person may do. The demo uses Keycloak from M15, with a realm `shop` and two users: **alice** in group `shop-admins` and **carol** in group `shop-staff`.
 
-**One issuer for both sides.** The browser and argocd-server must both reach Keycloak under the **same** URL, because the issuer in the token must match the one Argo CD was told (the lesson of M15 and M20 incident 7.2). The demo uses `http://keycloak.localhost:30091`:
+**One issuer for both sides.** The browser and argocd-server must both reach Keycloak under the **same** URL, because the issuer in the token must match the one Argo CD was told (the lesson of M16 and M22 incident 7.2). The demo uses `http://keycloak.localhost:30091`:
 
 - **Browser:** browsers resolve any `*.localhost` name to the loopback address, so `keycloak.localhost:30091` reaches the kind host port 30091 on the VM, or on your laptop through an SSH tunnel. No hosts file to edit.
 - **argocd-server:** a `hostAlias` in the Pod maps the same name to the kind node's IP, where the NodePort 30091 listens.
@@ -487,7 +487,7 @@ So far everyone logs in to Argo CD as `admin`. In a team, people log in with the
 **Step 1: Keycloak and the realm** (about 2 minutes)
 
 ```bash
-lab images m14                       # Keycloak image into kind, if M14's images aren't loaded
+lab images m15                       # Keycloak image into kind, if M15's images aren't loaded
 kubectl create namespace identity
 kubectl -n identity create secret generic kc-admin --from-literal=password="$(openssl rand -hex 10)"
 helm install keycloak ~/lab/charts/keycloakx-*.tgz -n identity -f sso/keycloak-values.yaml --wait --timeout 6m
@@ -669,7 +669,7 @@ customresourcedefinition.apiextensions.k8s.io "applications.argoproj.io" deleted
 Logged out from 'port-forward'
 ```
 
-`--cascade` deleted the shop's objects with the Application, and `--wait` waited for that: Argo CD must still be running to finish it. (Without `--wait`, `helm uninstall` removed the controller first, the Application kept its `resources-finalizer.argocd.argoproj.io`, and namespace `argocd` hung in `Terminating`.) then Argo CD, Gitea and their CRDs went (Helm keeps CRDs, hence the last delete). Keep `~/lab/work/m19/shop-deploy/`: M20 starts from it.
+`--cascade` deleted the shop's objects with the Application, and `--wait` waited for that: Argo CD must still be running to finish it. (Without `--wait`, `helm uninstall` removed the controller first, the Application kept its `resources-finalizer.argocd.argoproj.io`, and namespace `argocd` hung in `Terminating`.) then Argo CD, Gitea and their CRDs went (Helm keeps CRDs, hence the last delete). Keep `~/lab/work/m19/shop-deploy/`: M22 starts from it.
 
 ## Troubleshooting
 

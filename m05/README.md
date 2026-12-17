@@ -1,482 +1,485 @@
-# M5 · Pod lifecycle, rollouts, disruption budgets and labels
+# M5 · Scheduling: affinity, topology spread, taints, DaemonSets and static Pods
 
-Outline topics 2.1 to 2.3. You follow a Pod from Pending to Terminated, see why some Pods take 30 seconds to die, tune a rolling update until it drops zero requests, and drain a node without taking the app down.
+Outline topics 2.4 to 2.7. You steer Pods onto (and away from) nodes and zones, dedicate a node with a taint, run an agent on every node, start a Pod with no API server involved, and watch a high-priority Pod push a low-priority one off a full node.
 
-> **Ticket KG-105** · from: the storefront team
+> **Ticket KG-105** · from: finance and the data team
 >
-> "Every release drops a few orders, and node maintenance takes the shop down."
+> "The nightly reports job slows the shop down. Give it its own node, and keep the shop spread out so one node can't take it down."
 >
-> **Done when:** a rollout drops zero requests and a node drains without downtime (Exercises 3-4).
+> **Done when:** Pods land where you decide: spread, kept apart, on a dedicated node, or on every node (Exercises 1-7).
 
 **Time:** about 1 hour 45 minutes.
 
 Key terms: [GLOSSARY.md#m05](../GLOSSARY.md#m05)
 
-**You need:** the baseline from M1 and M2 (kind cluster, Metrics Server, `localhost/web:1.0` and `1.1` in kind).
+**You need:** the kind cluster from M1 (its three workers carry zone labels `zone-a`, `zone-b`, `zone-c`). No catch-up script: this module uses only pre-pulled images.
 
 ## Before you start
 
-**Starting state:** kind cluster `lab` with 4 Ready nodes and the web images loaded. Nothing from M2's two-tier app is needed: you create it again here.
+**Starting state:** kind cluster `lab` with 4 Ready nodes.
 
 ```bash
-lab status                         # 4 of 4 nodes Ready? If not: lab cluster
-podman exec lab-worker crictl images | grep localhost/web     # 1.0 and 1.1? If not: lab start m05
+lab status
+kubectl get nodes -L topology.kubernetes.io/zone
 cp -r ~/lab/course/m05 ~/lab/work/ && cd ~/lab/work/m05
 ```
 
-> **Your track in this module:** Exercise 1: your track · Exercise 2: your track · Exercise 3: your track · Exercise 4: **kind** · Break-fix challenge: **kind**.
+**Expected:**
+
+```
+NAME                STATUS   ROLES           AGE     VERSION   ZONE
+lab-control-plane   Ready    control-plane   4m11s   v1.36.4
+lab-worker          Ready    <none>          4m2s    v1.36.4   zone-a
+lab-worker2         Ready    <none>          4m2s    v1.36.4   zone-b
+lab-worker3         Ready    <none>          4m2s    v1.36.4   zone-c
+```
+
+**Reading a scheduling failure.** Several steps below leave a Pod `Pending` on purpose. To see why, describe **one** Pending Pod (with `-l`, `kubectl describe` shows no events when it matches several Pods):
+
+```bash
+POD=$(kubectl get pods -l app=<name> --field-selector=status.phase=Pending -o name | head -1)
+kubectl describe $POD | tail -1
+```
+
+Avoid `kubectl get events … | tail -1` here: events stay for an hour, so the last line may be from an earlier exercise.
+
+**How the scheduler decides.** For every Pending Pod: **filter** the nodes that can't run it (resources, taints, node selectors, required affinity, spread constraints), then **score** the rest (preferred affinity, spreading, image locality, balance) and bind the Pod to the best one. Everything in this module is an input to one of those two steps.
+
+> **Your track in this module:** Exercise 1: your track · Exercise 2: your track · Exercise 3: your track · Exercise 4: **kind** · Exercise 5: your track · Exercise 6: **kind** · Exercise 7: **kind** · Break-fix challenge: **kind**.
 > OKE track: exercises marked **kind** run in context `kind-lab` (`kubectl config use-context kind-lab`); switch back with `kubectl config use-context oke`. Your prompt shows the context.
 
-## Exercise 1: Labels, selectors and the orphan trick (2.3)
+## Exercise 1: Node selectors and node affinity (2.4)
 
 **Where:** your track (kind or OKE)
 
-*In the story:* before you change how the shop is released, learn how Kubernetes decides which Pods are "the shop": labels, not names.
-
-> **On OKE:** apply with `oke-yaml`: `oke-yaml ~/lab/course/m02/04-redis.yaml 01-web.yaml | kubectl apply -f -` (create the `redis-auth` Secret first, as below). For the field selector, take a node name from `kubectl get nodes`: OKE nodes are named by IP, not `lab-worker`.
-
-**1.1 Create the app.** The same two tiers as M2, with the settings this module tunes.
-
-```bash
-kubectl create secret generic redis-auth --from-literal=REDIS_PASSWORD="$(openssl rand -hex 12)"
-kubectl apply -f ~/lab/course/m02/04-redis.yaml
-kubectl apply -f 01-web.yaml
-kubectl rollout status deploy/web
-kubectl get pods --show-labels
-```
-
-**Expected:** about 8 seconds for the rollout, then:
-
-```
-NAME                     READY   STATUS    RESTARTS   AGE   LABELS
-redis-86d7c9c774-z2fjj   1/1     Running   0          9s    app=redis,pod-template-hash=86d7c9c774,tier=backend,topology.kubernetes.io/zone=zone-c
-web-5ddccc47c4-m577w     1/1     Running   0          9s    app=web,pod-template-hash=5ddccc47c4,tier=frontend,topology.kubernetes.io/zone=zone-c,track=stable
-web-5ddccc47c4-q6zwm     1/1     Running   0          9s    app=web,pod-template-hash=5ddccc47c4,tier=frontend,topology.kubernetes.io/zone=zone-b,track=stable
-web-5ddccc47c4-w2m59     1/1     Running   0          9s    app=web,pod-template-hash=5ddccc47c4,tier=frontend,topology.kubernetes.io/zone=zone-a,track=stable
-```
-
-Three kinds of label: the ones you wrote in the template (`app`, `tier`, `track`), `pod-template-hash` added by the Deployment to tell its ReplicaSets apart, and `topology.kubernetes.io/zone`, which Kubernetes 1.36 copies from the node onto the Pod when the Pod is scheduled (the kind workers carry zone labels a, b and c; M6 uses them).
-
-**1.2 Select by label.**
-
-```bash
-kubectl get pods -L tier,track                               # labels as columns
-kubectl get pods -l 'tier in (frontend,backend)'
-kubectl get pods -l 'app=web,track!=canary'
-kubectl get pods --field-selector spec.nodeName=lab-worker   # fields are not labels
-kubectl get nodes -L topology.kubernetes.io/zone
-```
-
-Labels are for **selecting**: Services, ReplicaSets, PDBs, NetworkPolicies and `kubectl` all find their objects by label. Annotations are for **describing** (change causes, tool settings) and can't be selected on. Field selectors work on a handful of built-in fields only.
-
-**1.3 Take a Pod out of its ReplicaSet.** Use two terminals.
-
-```bash
-# terminal A
-kubectl get pods -l app=web -L app -w
-# terminal B
-POD=$(kubectl get pod -l app=web -o name | head -1)
-kubectl label $POD app=debug --overwrite
-kubectl get pods -L app
-kubectl get endpointslices -l kubernetes.io/service-name=web-nodeport -o jsonpath='{.items[0].endpoints[*].targetRef.name}{"\n"}'
-```
-
-**Expected:** terminal A shows a fourth web Pod within a second:
-
-```
-web-5ddccc47c4-6x9tt   0/1     Pending             0          0s    web
-web-5ddccc47c4-6x9tt   0/1     ContainerCreating   0          0s    web
-web-5ddccc47c4-6x9tt   1/1     Running             0          3s    web
-```
-
-The relabelled Pod keeps running with `APP debug`, but it's gone from the Service's endpoints (three names, none of them yours) and no longer owned: `kubectl get $POD -o jsonpath='{.metadata.ownerReferences}'` prints nothing.
-
-**Why it matters:** this is how you quarantine a misbehaving Pod in production: it leaves the load balancer and the controller replaces it, while you keep the original for `exec`, logs and a heap dump. Delete it when you're done:
-
-```bash
-kubectl delete $POD
-```
-
-## Exercise 2: How a Pod starts, crashes and stops (2.1)
-
-**Where:** your track (kind or OKE)
-
-*In the story:* orders get lost when a Pod dies badly. See how a Pod starts, crashes and stops, and how long it gets to finish its work.
-
-> **On OKE:** `oke-yaml 02-shutdown.yaml | kubectl apply -f -`, and the same for `03-crash.yaml`. The timings are the same: grace periods are kubelet behaviour, not kind's.
-
-**2.1 Phases and conditions.**
-
-```bash
-POD=$(kubectl get pod -l app=web -o name | head -1)
-kubectl get $POD -o jsonpath='{.status.phase}{"\n"}'
-kubectl get $POD -o jsonpath='{range .status.conditions[*]}{.type}={.status}{"\n"}{end}'
-```
-
-**Expected:**
-
-```
-Running
-PodReadyToStartContainers=True
-Initialized=True
-Ready=True
-ContainersReady=True
-PodScheduled=True
-```
-
-The phase is a summary; the conditions say which gate a stuck Pod is waiting at.
-
-**2.2 A polite shutdown.** Use two terminals.
-
-```bash
-# terminal A
-kubectl apply -f 02-shutdown.yaml
-kubectl wait --for=condition=Ready pod/polite pod/deaf
-kubectl logs -f polite
-# terminal B
-time kubectl delete pod polite
-```
-
-**Expected:** terminal A prints
-
-```
-14:59:26 started
-14:59:27 preStop hook
-14:59:30 SIGTERM received, finishing work
-14:59:33 bye
-```
-
-and `time` in terminal B reports `real 0m6.9s`: 2 s of preStop, 3 s of work after SIGTERM, plus a second or two for the kubelet and the API.
-
-The order is fixed: the Pod is marked Terminating and removed from endpoints, the **preStop** hook runs, then the kubelet sends **SIGTERM**, and if the container is still running when `terminationGracePeriodSeconds` (counted from the start, preStop included) runs out, **SIGKILL**.
-
-**2.3 A deaf shutdown.**
-
-```bash
-time kubectl delete pod deaf
-```
-
-**Expected:** `real 0m21.1s`: the full 20-second grace period. PID 1 in a container is special: signals whose default action is "terminate" are ignored unless PID 1 installed a handler, and `sh` running a loop didn't. The kubelet waits, then sends SIGKILL (exit code 137).
-
-**Why it matters:** this is the most common reason for slow rollouts and slow node drains. Fixes: handle SIGTERM in the app (FastAPI/Uvicorn does), use `exec` in entrypoint scripts so the app becomes PID 1, or add `tini` as init.
-
-**2.4 A crash loop.**
-
-```bash
-kubectl apply -f 03-crash.yaml
-sleep 60; kubectl get pod crasher
-kubectl get pod crasher -o jsonpath='{.status.containerStatuses[0].lastState.terminated}{"\n"}' | jq .
-kubectl logs crasher --previous
-kubectl get events --field-selector involvedObject.name=crasher --sort-by=.lastTimestamp | tail -4
-```
-
-**Expected:**
-
-```
-NAME      READY   STATUS   RESTARTS      AGE
-crasher   0/1     Error    3 (35s ago)   60s
-{
-  "containerID": "containerd://5608fbe6…",
-  "exitCode": 3,
-  "finishedAt": "2026-12-03T15:00:28Z",
-  "reason": "Error",
-  "startedAt": "2026-12-03T15:00:26Z"
-}
-15:05:26 starting
-config missing
-…  Warning   BackOff   pod/crasher   Back-off restarting failed container main in pod crasher_default(…)
-```
-
-`--previous` shows the output of the container that already died: `config missing` is the clue. On Kubernetes 1.36 the STATUS column mostly says `Error` (the last exit) and sometimes `Running` for its 2 seconds; older versions showed `CrashLoopBackOff` while waiting. Don't rely on the word: a RESTARTS count that keeps rising and the `BackOff` event are the signal.
-
-The wait between restarts doubles after every crash (10 s, 20 s, 40 s … up to 5 minutes) and resets after the container has run cleanly for 10 minutes. A crash loop is not an error in Kubernetes: it's Kubernetes waiting before it tries your broken container again.
-
-```bash
-kubectl delete -f 03-crash.yaml -f 02-shutdown.yaml --ignore-not-found
-```
-
-## Exercise 3: Rollouts you can trust (2.2)
-
-**Where:** your track (kind or OKE)
-
-*In the story:* the storefront team's complaint. Measure how many requests a release drops today, then make it zero.
+*In the story:* the data team wants its jobs in the zone next to its data. Steer Pods onto the nodes you choose.
 
 > **On OKE:**
-> - The load Pod: `--image=$(oke-yaml --image docker.io/curlimages/curl:latest)`.
-> - Every `web=localhost/web:X` becomes `web=$(oke-yaml --image localhost/web:X)` (1.1 is in OCIR since Module 2, Exercise 4; 9.9 doesn't exist, on purpose).
-> - Every `kubectl apply -f 01-web.yaml` becomes `oke-yaml 01-web.yaml | kubectl apply -f -`.
-> - On OKE the three nodes are separate VMs, so a dropped request is a real one: the zero-drop result in 3.1 matters even more here.
+> - Hyderabad has one availability domain, so every OKE node has the same `topology.kubernetes.io/zone`. The unit OCI spreads VMs over inside it is the **fault domain** (label `oci.oraclecloud.com/fault-domain`, see Module 20). Apply the manifest with fault domains instead of zones:
+>
+>   ```bash
+>   kubectl get nodes -L oci.oraclecloud.com/fault-domain
+>   sed -e 's#topology.kubernetes.io/zone#oci.oraclecloud.com/fault-domain#g' -e 's/zone-a/FAULT-DOMAIN-1/g' -e 's/zone-b/FAULT-DOMAIN-2/g' 01-affinity.yaml | oke-yaml - | kubectl apply -f -
+>   ```
+>
+>   **Expected:** all 4 Pods on the node(s) in `FAULT-DOMAIN-2`.
+> - The two `kubectl label node` lines are kind only (the nodes are shared): read them, and see on kind what they show.
 
-**3.1 Measure a rolling update.** The requests come from a client Pod inside the cluster, like real callers of a Service. (From the VM, `localhost:30080` goes through rootless Podman's port forwarder, which in our tests hid refused connections: the same rollout showed 0 errors from the VM and 30% failures inside the cluster.)
-
-```bash
-kubectl run load --image=docker.io/curlimages/curl:latest --image-pull-policy=IfNotPresent \
-  --restart=Never --command -- sleep 3600
-kubectl wait --for=condition=Ready pod/load
-```
-
-Use two terminals. Terminal A sends 4 requests a second for 75 seconds and counts the answers.
+**1.1 Required and preferred.**
 
 ```bash
-# terminal A
-kubectl exec load -- sh -c 'for i in $(seq 300); do curl -s -o /dev/null -w "%{http_code}\n" --max-time 1 web-nodeport/api/info; sleep 0.25; done | sort | uniq -c'
-# terminal B (start it right after A)
-kubectl set image deploy/web web=localhost/web:1.1
-kubectl annotate deploy/web kubernetes.io/change-cause='web 1.1' --overwrite
-kubectl get rs -l app=web -w            # Ctrl+C when the new RS shows 3 3 3
+cat 01-affinity.yaml
+kubectl apply -f 01-affinity.yaml
+kubectl get pods -l app=affine -o wide
 ```
 
-**Expected:** terminal A ends with `300 200`. In terminal B the new ReplicaSet goes 1, 2, 3 while the old one goes 3, 2, 1, 0, one Pod at a time (`maxSurge: 1`, `maxUnavailable: 0`). The whole rollout takes about 21 seconds.
+**Expected:** all 4 Pods on `lab-worker2`:
 
-Three settings make this a zero-error rollout: the **readiness probe** (no traffic until `/readyz` answers), **minReadySeconds** (a new Pod must stay Ready 5 s before the next step), and the **preStop sleep** (an old Pod keeps answering for 5 s while every node's kube-proxy removes it from the Service).
+```
+affine-6cb54c99d8-2d7q8   1/1   Running   …   lab-worker2
+affine-6cb54c99d8-4bmjd   1/1   Running   …   lab-worker2
+affine-6cb54c99d8-n84d4   1/1   Running   …   lab-worker2
+affine-6cb54c99d8-ws7jt   1/1   Running   …   lab-worker2
+```
 
-**3.2 Take the safety net away.** Our app starts in under a second, which hides the problem. Real apps (a JVM, a service that loads a model or warms a cache) need several seconds before they listen. The app has a setting for that: `STARTUP_DELAY=8` makes it wait 8 seconds before opening its port. Then remove the preStop hook and the readiness probe:
+`lab-worker3` (zone-c) is filtered out by the **required** rule. Between `lab-worker` and `lab-worker2`, the **preferred** rule adds 80 points to zone-b, which outweighs the scheduler's wish to balance four tiny Pods. A preference is not a spread: if you want both zones used, that's topology spread (Exercise 3).
+
+**1.2 Ask for something that doesn't exist.**
 
 ```bash
-kubectl set env deploy/web STARTUP_DELAY=8
-kubectl patch deploy web --type=json -p '[
-  {"op":"remove","path":"/spec/template/spec/containers/0/lifecycle"},
-  {"op":"remove","path":"/spec/template/spec/containers/0/readinessProbe"}]'
-kubectl rollout status deploy/web
-# terminal A: the same loop again; terminal B, right after:
-kubectl rollout restart deploy/web
+kubectl patch deploy affine --type=json -p '[{"op":"replace","path":"/spec/template/spec/affinity/nodeAffinity/requiredDuringSchedulingIgnoredDuringExecution/nodeSelectorTerms/0/matchExpressions/0/values","value":["zone-x"]}]'
+kubectl get pods -l app=affine
+POD=$(kubectl get pods -l app=affine --field-selector=status.phase=Pending -o name | head -1)
+kubectl describe $POD | tail -1
 ```
 
-**Expected:** about 1 request in 12 fails, and the rollout finishes fast (16 s):
+**Expected:** two new Pods `Pending` and three old ones still `Running`: with 4 replicas, the default 25% `maxSurge` and `maxUnavailable` let the rollout add one and remove one, then it stops.
 
 ```
-     24 000
-    276 200
+  Warning  FailedScheduling  5s    default-scheduler  0/4 nodes are available: 1 node(s) had untolerated taint(s), 3 node(s) didn't match Pod's node affinity/selector. no new claims to deallocate, preemption: 0/4 nodes are available: 4 Preemption is not helpful for scheduling.
 ```
 
-`000` means curl got no HTTP answer: the connection was refused. Without a readiness probe a Pod counts as Ready the moment its container starts, so the Service sends it traffic for 8 seconds before it listens.
+Read it as the scheduler's filter report: every node is accounted for. The one with the taint is the control plane (Exercise 4.1). Kubernetes 1.36 no longer names the taint in this message.
 
-Now put the safety net back, keep the slow start, and measure once more:
+**1.3 IgnoredDuringExecution.**
 
 ```bash
-kubectl apply -f 01-web.yaml          # probes and preStop are back (and image 1.0)
-kubectl rollout status deploy/web
-# terminal A: the loop; terminal B, right after:
-kubectl rollout restart deploy/web
+kubectl rollout undo deploy/affine && kubectl rollout status deploy/affine
+kubectl label node lab-worker2 topology.kubernetes.io/zone=zone-x --overwrite
+kubectl get pods -l app=affine -o wide          # nothing moves: still 4 on lab-worker2
+kubectl label node lab-worker2 topology.kubernetes.io/zone=zone-b --overwrite
+kubectl delete -f 01-affinity.yaml
 ```
 
-**Expected:** `300 200` again, and the rollout takes about 45 seconds instead of 16: each new Pod gets traffic only after 8 s of start-up, its readiness probe and 5 s of minReadySeconds. Zero errors cost you a slower rollout.
+**Why it matters:** affinity is checked only at scheduling time. Relabelling a node doesn't evict anything; a Pod that no longer "belongs" stays until something else (a rollout, a drain, the descheduler) moves it.
 
-`kubectl apply` didn't remove `STARTUP_DELAY`, because the file never had it: apply only manages the fields that are in the file. Remove it by hand:
+## Exercise 2: Pod affinity and anti-affinity (2.4)
+
+**Where:** your track (kind or OKE)
+
+*In the story:* the shop's replicas must not share a node, and each one wants its cache next to it.
+
+> **On OKE:** `oke-yaml 02-anti-affinity.yaml | kubectl apply -f -`. The anti-affinity counts only Pods in your namespace, so other students don't get in your way. The cap in 2.2 is the number of OKE worker nodes (`kubectl get nodes`): with more than 3 nodes, the fourth Pod runs.
+
+**2.1 One per node, and a cache next to each.**
 
 ```bash
-kubectl set env deploy/web STARTUP_DELAY-
-kubectl rollout status deploy/web
+kubectl apply -f 02-anti-affinity.yaml
+kubectl get pods -l 'app in (spread-hard,sidecache)' -o wide --sort-by=.spec.nodeName
 ```
 
-**3.3 Batch several changes into one rollout.**
+**Expected:**
+
+```
+sidecache-848f654475-trpsf    Running   lab-worker
+spread-hard-95b488494-25htx   Running   lab-worker
+sidecache-848f654475-f5rtk    Running   lab-worker2
+spread-hard-95b488494-6tr6g   Running   lab-worker2
+sidecache-848f654475-7wvzd    Running   lab-worker3
+spread-hard-95b488494-v8fb7   Running   lab-worker3
+```
+
+Three `spread-hard` Pods, one on each worker. Three `sidecache` Pods, one beside each `spread-hard` Pod (required affinity on `kubernetes.io/hostname`), spread out by their own preferred anti-affinity.
+
+**2.2 Scale past the topology.**
 
 ```bash
-kubectl rollout pause deploy/web
-kubectl set image deploy/web web=localhost/web:1.1
-kubectl set env deploy/web APP_TITLE="M5 paused and resumed"
-kubectl annotate deploy/web kubernetes.io/change-cause='web 1.1 + new title' --overwrite
-kubectl get rs -l app=web                  # nothing new yet
-kubectl rollout resume deploy/web
-kubectl rollout status deploy/web
-kubectl rollout history deploy/web
+kubectl scale deploy spread-hard --replicas=4
+kubectl get pods -l app=spread-hard
+POD=$(kubectl get pods -l app=spread-hard --field-selector=status.phase=Pending -o name | head -1)
+kubectl describe $POD | tail -1
 ```
 
-**Expected:** while paused, `get rs` shows no new ReplicaSet. (One of the oldest may disappear: `revisionHistoryLimit: 5` keeps only five old ones.) After `resume`, exactly one new ReplicaSet carries both changes, and `history` gains one revision, not two:
+**Expected:** the fourth Pod stays `Pending`:
 
 ```
-REVISION  CHANGE-CAUSE
+… 0/4 nodes are available: 1 node(s) had untolerated taint(s), 3 node(s) didn't match pod anti-affinity rules. … 3 No preemption victims found for incoming pod.
+```
+ A **required** anti-affinity on hostname caps replicas at the number of nodes. That is right for a quorum (etcd, ZooKeeper) and wrong for a stateless web tier, which is what topology spread is for.
+
+```bash
+kubectl delete -f 02-anti-affinity.yaml
+```
+
+## Exercise 3: Topology spread constraints (2.4)
+
+**Where:** your track (kind or OKE)
+
+*In the story:* one node or one zone going down must not take the whole shop with it.
+
+> **On OKE:** spread over fault domains instead of zones, as in Exercise 1:
+>
+> ```bash
+> sed 's#topology.kubernetes.io/zone#oci.oraclecloud.com/fault-domain#' 03-spread.yaml | oke-yaml - | kubectl apply -f -
+> ```
+>
+> The `cordon` step is kind only. On a real cloud cluster a failed fault domain does the same thing to your Pods.
+
+```bash
+cat 03-spread.yaml
+kubectl apply -f 03-spread.yaml && kubectl rollout status deploy/spread
+kubectl get pods -l app=spread -o wide --no-headers | awk '{print $7}' | sort | uniq -c
+kubectl scale deploy spread --replicas=7 && kubectl rollout status deploy/spread
+kubectl get pods -l app=spread -o wide --no-headers | awk '{print $7}' | sort | uniq -c
+```
+
+**Expected:**
+
+```
+      2 lab-worker
+      2 lab-worker2
+      2 lab-worker3
 …
-4         web 1.1 + new title
+      3 lab-worker
+      2 lab-worker2
+      2 lab-worker3
 ```
 
-`change-cause` is an annotation on the Deployment that is copied to each new ReplicaSet. If you change the Deployment without updating it, the new revision inherits the old text, so older rows may repeat `web 1.1`. Set it with every change (pipelines do this automatically).
+2/2/2 across the three workers, then 3/2/2 after scaling to 7: the skew between the fullest and emptiest zone never exceeds 1.
 
-**3.4 A rollout that gets stuck.**
+**3.1 Lose a zone.** Cordon a worker that has only 2 Pods (which worker got the 7th Pod depends on the scheduler, so pick it from the count above), then scale up:
 
 ```bash
-kubectl set image deploy/web web=localhost/web:9.9
-kubectl rollout status deploy/web          # waits up to progressDeadlineSeconds (60 s)
-kubectl get deploy web -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}{"\n"}{end}'
-kubectl rollout undo deploy/web
+NODE=$(kubectl get pods -l app=spread -o wide --no-headers | awk '{print $7}' | sort | uniq -c | sort -n | awk 'NR==1{print $2}')
+echo $NODE
+kubectl cordon $NODE
+kubectl scale deploy spread --replicas=9
+kubectl get pods -l app=spread -o wide | grep -c Pending
+POD=$(kubectl get pods -l app=spread --field-selector=status.phase=Pending -o name | head -1)
+kubectl describe $POD | tail -1
+kubectl uncordon $NODE
+kubectl get pods -l app=spread -o wide --no-headers | awk '{print $7}' | sort | uniq -c
 ```
 
-`undo` prints `Warning: resource deployments/web was previously managed with 'kubectl apply'. Rolling back will not update the kubectl.kubernetes.io/last-applied-configuration annotation…`. That's right: after an undo the cluster no longer matches your file, and the next `kubectl apply` compares against stale data. In production you roll back by applying the previous file (or reverting the Git commit, Day 5).
-
-**Expected:** after 61 seconds:
+**Expected:** one Pod stays `Pending` (the two open zones now have 3 each, the cordoned zone 2):
 
 ```
-error: deployment "web" exceeded its progress deadline
-Available=True MinimumReplicasAvailable
-Progressing=False ProgressDeadlineExceeded
+… 0/4 nodes are available: 1 node(s) had untolerated taint(s), 1 node(s) were unschedulable, 2 node(s) didn't match pod topology spread constraints. …
 ```
 
-`kubectl get pods -l app=web` shows the three old Pods `Running` and one new Pod in `ImagePullBackOff`: with `maxUnavailable: 0` the old Pods never stopped serving. Kubernetes does **not** roll back by itself; the condition is the signal your pipeline (or Argo CD on Day 5) acts on.
+One more Pod in an open zone would make the skew 2, and the zone constraint is `DoNotSchedule`. After `uncordon` the Pending Pod lands on `$NODE` within seconds and the count is 3/3/3.
 
-**3.5 Recreate, for comparison.**
+**Why it matters:** `DoNotSchedule` protects you against "everything ended up in one zone" but can block scaling during a zone outage; `ScheduleAnyway` keeps scaling and only prefers balance. On OKE the zone label is the availability or fault domain, so the same YAML spreads across real failure domains. `minDomains: 3` makes the scheduler count zones that have no Pod yet.
 
 ```bash
-kubectl patch deploy web -p '{"spec":{"strategy":{"type":"Recreate","rollingUpdate":null}}}'
-kubectl set image deploy/web web=localhost/web:1.1
-kubectl get pods -l app=web -w            # Ctrl+C when 3 new Pods are Running
-kubectl exec load -- sh -c 'for i in $(seq 40); do curl -s -o /dev/null -w "%{http_code}\n" --max-time 1 web-nodeport/api/info; sleep 0.25; done | sort | uniq -c'
+kubectl delete -f 03-spread.yaml
 ```
 
-Run the last command quickly after `set image` (or in a second terminal).
-
-**Expected:** all three old Pods go `Terminating` first, then three new ones go `Pending` and start together. During the gap the loop sees errors, for example `10 000` and `30 200`. Recreate exists for apps that can't run two versions at once (a schema migration, a single-writer lock); everything else uses RollingUpdate.
-
-```bash
-kubectl apply -f 01-web.yaml && kubectl rollout status deploy/web
-kubectl delete pod load --now          # a bare Pod would block 'kubectl drain' in Exercise 4
-```
-
-## Exercise 4: Draining a node with a PodDisruptionBudget (2.2)
+## Exercise 4: Taints and tolerations (2.5)
 
 **Where:** kind, whatever your track
 
-*In the story:* node maintenance must not take the shop down.
+*In the story:* finance's nightly reports job gets a node of its own, and nothing else may land there.
 
-> **OKE track:** this runs on kind, and kind doesn't have the shop yet. Put it there first, then do 4.1:
->
-> ```bash
-> kubectl config use-context kind-lab
-> kubectl create secret generic redis-auth --from-literal=REDIS_PASSWORD="$(openssl rand -hex 12)"
-> kubectl apply -f ~/lab/course/m02/04-redis.yaml -f 01-web.yaml && kubectl rollout status deploy/web
-> ```
->
-> Why not on OKE? Its nodes are shared by the whole class: draining one moves everyone's Pods. That's why a platform team asks for a PDB from every team before a maintenance window.
-
-**4.1 Without a PDB.**
+**4.1 What's already tainted.**
 
 ```bash
-kubectl scale deploy web --replicas=3
-kubectl get pods -l app=web -o wide
-NODE=$(kubectl get pods -l app=web -o jsonpath='{.items[0].spec.nodeName}')
-echo "draining $NODE"
-kubectl drain $NODE --ignore-daemonsets --delete-emptydir-data
-kubectl get pods -o wide
-kubectl uncordon $NODE
-```
-
-**Expected** (node names vary):
-
-```
-node/lab-worker cordoned
-Warning: ignoring DaemonSet-managed Pods: kube-system/kindnet-6tmhm, kube-system/kube-proxy-2thc4
-evicting pod default/web-664464f59d-c9lp5
-evicting pod default/redis-86d7c9c774-5mctm
-pod/redis-86d7c9c774-5mctm evicted
-pod/web-664464f59d-c9lp5 evicted
-node/lab-worker drained
-```
-
-The node goes `Ready,SchedulingDisabled` (cordoned), every Pod on it is evicted and recreated on another node. It takes about 7 seconds. `--ignore-daemonsets` is needed because kindnet and kube-proxy run on every node and would only come back.
-
-Look at where the web Pods are now: one node has two of them, because the replacement had to go somewhere. Draining that node would evict both at once and leave only one web Pod. That's what a PDB is for.
-
-**4.2 With a PDB.**
-
-```bash
-kubectl apply -f 04-pdb.yaml
-kubectl get pdb web
+kubectl get nodes -o custom-columns=NAME:.metadata.name,TAINTS:.spec.taints
 ```
 
 **Expected:**
 
 ```
-NAME   MIN AVAILABLE   MAX UNAVAILABLE   ALLOWED DISRUPTIONS   AGE
-web    2               N/A               1                     0s
+NAME                TAINTS
+lab-control-plane   [map[effect:NoSchedule key:node-role.kubernetes.io/control-plane]]
+lab-worker          <none>
+lab-worker2         <none>
+lab-worker3         <none>
 ```
 
-Now drain the node that holds two web Pods:
+Only the control plane is tainted. That is why none of your Pods has ever landed there, and it's the "1 node(s) had untolerated taint(s)" in every scheduling message so far.
+
+**4.2 Dedicate a node.**
 
 ```bash
-kubectl get pods -l app=web -o wide
-NODE=$(kubectl get pods -l app=web -o jsonpath='{range .items[*]}{.spec.nodeName}{"\n"}{end}' | sort | uniq -d)
-echo "draining $NODE"
-kubectl drain $NODE --ignore-daemonsets --delete-emptydir-data
-kubectl get pods -l app=web -o wide
-kubectl uncordon $NODE
+kubectl taint node lab-worker3 dedicated=batch:NoSchedule
+kubectl label node lab-worker3 dedicated=batch
+kubectl create deployment plain --image=docker.io/library/nginx:stable --replicas=6
+kubectl get pods -l app=plain -o wide --no-headers | awk '{print $7}' | sort | uniq -c
+kubectl apply -f 04-dedicated.yaml
+kubectl get pods -l app=batch -o wide
+```
+
+**Expected:** the 6 `plain` Pods use only `lab-worker` and `lab-worker2` (3 each). Both `batch` Pods run on `lab-worker3`.
+
+A **taint** keeps everything off unless it tolerates it; a **toleration** only *allows* a Pod onto the node, it doesn't attract it. Dedicating a node needs both: the toleration and a selector or affinity for the node's label. That is how OKE GPU or ARM node pools are reserved.
+
+**4.3 NoExecute: evict what's already running.**
+
+```bash
+kubectl get pods -o wide | grep lab-worker2 | head -3
+kubectl taint node lab-worker2 maintenance=now:NoExecute
+sleep 10; kubectl get pods -o wide | grep -c lab-worker2
+kubectl get pods -A -o wide | grep lab-worker2
+kubectl taint node lab-worker2 maintenance=now:NoExecute-
+```
+
+**Expected:** `0` of your Pods left on `lab-worker2` after 10 seconds (the `plain` Pods moved to `lab-worker`); only these remain:
+
+```
+kube-system   kindnet-kdb7m      1/1   Running   0   5m18s   10.89.0.18   lab-worker2
+kube-system   kube-proxy-2c2dr   1/1   Running   0   5m18s   10.89.0.18   lab-worker2
+```
+
+kube-proxy and kindnet stay: their DaemonSets tolerate every taint (`operator: Exists`). The trailing `-` removes the taint.
+
+**Why it matters:** the node lifecycle controller uses exactly this mechanism: a NotReady node gets `node.kubernetes.io/not-ready:NoExecute`, and every Pod has a default toleration of 300 s for it. That is the 5-minute eviction delay you saw in M1. The `jq` line shows the two defaults on a Pod you never gave tolerations:
+
+```
+{"effect":"NoExecute","key":"node.kubernetes.io/not-ready","operator":"Exists","tolerationSeconds":300}
+{"effect":"NoExecute","key":"node.kubernetes.io/unreachable","operator":"Exists","tolerationSeconds":300}
+```
+
+```bash
+kubectl get pod -l app=plain -o jsonpath='{.items[0].spec.tolerations}' | jq -c '.[]'
+kubectl delete deploy plain
+kubectl delete -f 04-dedicated.yaml
+kubectl taint node lab-worker3 dedicated=batch:NoSchedule-
+kubectl label node lab-worker3 dedicated-
+```
+
+## Exercise 5: DaemonSets (2.6)
+
+**Where:** your track (kind or OKE)
+
+*In the story:* security wants an agent on every node, including nodes added later.
+
+> **On OKE:** `oke-yaml 05-daemonset.yaml | kubectl apply -f -`. A DaemonSet is an ordinary namespaced object, so you may run one: one agent per OKE worker (no control-plane nodes: Oracle runs those). Step 5.2 labels nodes, so it is kind only. On OKE, read it and compare: the platform team would label the node pool instead, so every new node gets the label.
+
+```bash
+kubectl apply -f 05-daemonset.yaml
+kubectl get ds node-agent
+kubectl get pods -l app=node-agent -o wide
+kubectl logs -l app=node-agent --prefix --tail=1
 ```
 
 **Expected:**
 
 ```
-evicting pod default/web-699cb457fc-wlt4v
-evicting pod default/web-699cb457fc-nqcx2
-error when evicting pods/"web-699cb457fc-nqcx2" -n "default" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.
-evicting pod default/web-699cb457fc-nqcx2
-pod/web-699cb457fc-wlt4v evicted
-pod/web-699cb457fc-nqcx2 evicted
-node/lab-worker3 drained
+NAME         DESIRED   CURRENT   READY   UP-TO-DATE   AVAILABLE   NODE SELECTOR   AGE
+node-agent   4         4         4       4            4           <none>          1s
+…
+[pod/node-agent-kb6hc/agent] 16:00:53 agent v1 on lab-worker: 2.43 5.31 2.83 12/922 15
+[pod/node-agent-n6xsl/agent] 16:00:53 agent v1 on lab-worker3: 2.43 5.31 2.83 4/942 14
+[pod/node-agent-vlwq8/agent] 16:00:53 agent v1 on lab-worker2: 2.43 5.31 2.83 13/941 15
+[pod/node-agent-xkdkb/agent] 16:00:53 agent v1 on lab-control-plane: 2.43 5.31 2.83 11/922 15
 ```
 
-The first eviction uses the one allowed disruption. The second is refused until the replacement is Ready, then `drain` retries and continues: about 12 seconds in total, and never fewer than 2 web Pods available.
+One Pod on each worker **and** on the control plane (the DaemonSet tolerates its taint). Each reads `/proc/loadavg` through a `hostPath` volume. On real nodes every line would differ; here all four are equal because kind nodes share your VM's kernel.
 
-**4.3 Spread them again.** Uncordoning doesn't move anything back:
+**5.1 A rolling update, one node at a time.**
 
 ```bash
-kubectl rollout restart deploy/web && kubectl rollout status deploy/web
-kubectl get pods -l app=web -o wide
+kubectl set env ds/node-agent VERSION=v2
+time kubectl rollout status ds/node-agent
+kubectl rollout history ds/node-agent
+kubectl logs -l app=node-agent --prefix --tail=1
 ```
 
-`drain` empties nodes one after another, so draining two nodes that hold one web Pod each never triggers the PDB: by the time it reaches the second node, the first replacement is Ready.
+**Expected:** the rollout takes about **2 minutes** (`real 2m3s` in our test), one node at a time (`maxUnavailable: 1`). Why so slow for four tiny Pods? The agent is `sh` running a loop as PID 1 without a SIGTERM handler: exactly the `deaf` Pod from M4. Each old Pod waits out the default 30-second grace period. Afterwards the log lines say `agent v2`.
 
-**Why it matters:** PDBs only protect against **voluntary** disruptions: `kubectl drain`, the cluster autoscaler, OKE node pool upgrades and node cycling (M16). A node that crashes ignores them. Redis here has one replica and no PDB, so a drain takes it down: that's a design decision you make on purpose, not by accident.
+**5.2 Only some nodes.**
+
+```bash
+kubectl label node lab-worker lab-worker2 agent=yes
+kubectl patch ds node-agent -p '{"spec":{"template":{"spec":{"nodeSelector":{"agent":"yes"}}}}}'
+kubectl rollout status ds/node-agent
+kubectl get pods -l app=node-agent -o wide       # again after 30 s if some are still Terminating
+```
+
+**Expected:** after the rollout, only 2 agent Pods, on `lab-worker` and `lab-worker2`. The control-plane and `lab-worker3` Pods are removed, not moved; they show `Terminating` for up to 30 seconds first (the same SIGTERM story as 5.1).
+
+**Why it matters:** log shippers (Fluent Bit, M17), CNI plugins (kindnet, flannel on OKE), kube-proxy, CSI node plugins and monitoring agents are DaemonSets. Their Pods are created by the DaemonSet controller with a node already chosen, then pass through the scheduler for the usual checks.
+
+```bash
+kubectl delete -f 05-daemonset.yaml
+kubectl label node lab-worker lab-worker2 agent-
+```
+
+## Exercise 6: Static Pods (2.7)
+
+**Where:** kind, whatever your track
+
+*In the story:* how the cluster's own parts start before any API server exists. Good to know before you're on call for a cluster.
+
+A static Pod is a manifest file the **kubelet** runs on its own, without the API server. The control plane itself starts this way (M1).
+
+```bash
+podman exec lab-worker2 ls /etc/kubernetes/manifests          # empty on a worker
+podman cp 06-static-pod.yaml lab-worker2:/etc/kubernetes/manifests/static-web.yaml
+sleep 15; kubectl get pods -o wide | grep static-web
+```
+
+**Expected:** `ls` prints nothing (no static Pods on a worker), then:
+
+```
+static-web-lab-worker2   1/1     Running   0          15s   10.244.2.25   lab-worker2
+CONTAINER       IMAGE           CREATED          STATE     NAME    ATTEMPT   POD ID          POD
+a4b61251783a0   77a4afeb99e02   15 seconds ago   Running   nginx   0         5b243bc8de6dc   static-web-lab-worker2
+```
+
+The node name is appended: this is the **mirror Pod**, a read-only copy the kubelet publishes so you can see it.
+
+```bash
+kubectl delete pod static-web-lab-worker2
+sleep 5; kubectl get pods | grep static-web
+podman exec lab-worker2 crictl ps --name nginx
+podman exec lab-worker2 rm /etc/kubernetes/manifests/static-web.yaml
+sleep 15; kubectl get pods | grep static-web; podman exec lab-worker2 crictl ps --name nginx
+```
+
+**Expected:** after `kubectl delete`, the mirror Pod comes straight back (briefly `0/1 Pending` while the kubelet republishes it), and `crictl ps` shows the same container ID `a4b61251783a0`, still running: the container never stopped. After `rm`, `grep` finds nothing and `crictl ps` lists no nginx container. Only removing the file stops it.
+
+**Why it matters:** this is how kubeadm and kind run the API server, etcd, scheduler and controller manager. On OKE you never see them: the managed control plane is Oracle's.
+
+## Exercise 7: Priority and preemption (2.4)
+
+**Where:** kind, whatever your track
+
+*In the story:* when the cluster is full, the shop must win over the reports job.
+
+Fill `lab-worker3` with low-priority Pods, then ask for a high-priority one that doesn't fit.
+
+```bash
+CPU_M=$(kubectl get node lab-worker3 -o json | jq -r '.status.allocatable.cpu | if endswith("m") then rtrimstr("m")|tonumber else tonumber*1000 end')
+echo "lab-worker3 allocatable CPU: ${CPU_M}m"
+sed -e "s/LOW_CPU/$((CPU_M*40/100))m/" 07-priority.yaml > 07-priority.mine.yaml
+sed -e "s/HIGH_CPU/$((CPU_M*50/100))m/" 07-high.yaml > 07-high.mine.yaml
+grep cpu: 07-priority.mine.yaml 07-high.mine.yaml
+kubectl apply -f 07-priority.mine.yaml && kubectl rollout status deploy/low
+kubectl get pods -l app=low -o wide            # both low Pods Running on lab-worker3
+kubectl apply -f 07-high.mine.yaml
+kubectl get pod high -o wide -w                # Ctrl+C when Running (about 30 s)
+kubectl get events --field-selector reason=Preempted --sort-by=.lastTimestamp | tail -2
+kubectl get pods -l app=low -o wide
+```
+
+Apply `high` only after both `low` Pods run: if everything arrives together, `high` simply takes the free space first and there is nothing to preempt.
+
+**Expected:** `4000m` allocatable, `1600m` per `low` Pod (80% together) and `2000m` for `high`. `high` can't fit, so the scheduler preempts one `low` Pod:
+
+```
+LAST SEEN   TYPE     REASON      OBJECT                     MESSAGE
+20s         Normal   Preempted   pod/low-779f459969-2l4kc   Preempted by pod 373685ce-… on node lab-worker3
+```
+
+`high` stays `Pending` for about 30 seconds: preemption is a graceful eviction, and `sleep` as PID 1 ignores SIGTERM (M4), so the victim gets its full grace period. Then `high` runs. The evicted `low` Pod's replacement stays `Pending`: there's no room left for it.
+
+**Why it matters:** requests, not actual use, decide what fits (M3). Priority decides who gives way when the cluster is full. Kubernetes' own components run with `system-cluster-critical` and `system-node-critical` so your workloads can never preempt them.
+
+```bash
+kubectl delete -f 07-high.mine.yaml -f 07-priority.mine.yaml
+```
 
 ## Break-fix challenge
 
 **Where:** kind, whatever your track
 
-*In the story:* a well-meant PDB now blocks the operations team's maintenance window.
+*In the story:* someone tainted every worker for a front-end migration, and now nothing new starts.
 
-Run this, then make `kubectl drain lab-worker3 --ignore-daemonsets --delete-emptydir-data --timeout=60s` succeed **without deleting the PDB**.
+Run this, then get the Deployment to 3 running Pods **without changing the Deployment**.
 
 ```bash
-kubectl patch pdb web --type merge -p '{"spec":{"minAvailable":3}}'
+kubectl taint node lab-worker lab-worker2 lab-worker3 tier=frontend:NoSchedule
+kubectl create deployment stuck --image=docker.io/library/nginx:stable --replicas=3
+kubectl get pods -l app=stuck
 ```
-
-**Expected** (the symptom):
-
-```
-error: unable to drain node "lab-worker3" due to error: error when evicting pods/"web-74fb4f5ddc-6fzhr" -n "default": global timeout reached: 1m0s, continuing command...
-```
-
-Uncordon the node (`kubectl uncordon lab-worker3`) before you try again.
 
 <details><summary>Hint, then the fix</summary>
 
-`kubectl get pdb web` shows `ALLOWED DISRUPTIONS 0`: with 3 replicas and `minAvailable: 3`, no voluntary eviction is ever allowed, so drain retries until its timeout. Either scale up so there is room (`kubectl scale deploy web --replicas=4`, wait until Ready, then drain), or relax the budget (`minAvailable: 2`, or `maxUnavailable: 1`, which stays correct when you scale; with it the drain finished in 7 seconds in our test). A PDB that allows zero disruptions blocks node upgrades on OKE too: the node pool upgrade waits, then gives up on that node.
+Describe one of the Pending Pods (see "Reading a scheduling failure"): `0/4 nodes are available: 4 node(s) had untolerated taint(s).` The message doesn't say which taint, so list them: `kubectl get nodes -o custom-columns=NAME:.metadata.name,TAINTS:.spec.taints` shows `tier=frontend:NoSchedule` on every worker. Every schedulable node carries a taint the Pod doesn't tolerate. Remove it from the workers: `kubectl taint node lab-worker lab-worker2 lab-worker3 tier=frontend:NoSchedule-`. The Pending Pods schedule at once (the Deployment was Ready 1 second later in our test), no restart needed. (Changing the Deployment would also work: add a toleration.)
 
 </details>
 
-**Close the ticket (KG-105):** show the storefront team two results: `300 200` in 3.1 (a release that drops nothing) and the drain in 4.2 that kept the shop answering. Those two settings (probes with preStop, and a PDB) are what you'd ask every team for.
+```bash
+kubectl delete deploy stuck
+```
+
+**Close the ticket (KG-105):** show finance the reports job alone on its node (Exercise 4), the shop spread so one node can't take it down (Exercises 2-3), and the shop winning when the cluster is full (Exercise 7).
 
 ## Clean-up
 
 ```bash
-kubectl uncordon lab-worker lab-worker2 lab-worker3 2>/dev/null
-kubectl delete -f 04-pdb.yaml -f 01-web.yaml --ignore-not-found
-kubectl delete -f ~/lab/course/m02/04-redis.yaml --ignore-not-found
-kubectl delete secret redis-auth --ignore-not-found
-kubectl delete pod -l course=k8s-pe --ignore-not-found
-kubectl delete pod load --ignore-not-found
-kubectl get nodes                              # all Ready, none SchedulingDisabled
+kubectl delete priorityclass lab-low lab-high --ignore-not-found
+kubectl get nodes -o custom-columns=NAME:.metadata.name,TAINTS:.spec.taints,UNSCHED:.spec.unschedulable
+kubectl get nodes -L topology.kubernetes.io/zone,dedicated,agent
 ```
 
-> **OKE track:** run the clean-up twice: in context `oke` (the `uncordon` line does nothing there and can be skipped), then in `kind-lab` for what Exercise 4 put there.
+> **On OKE:** each exercise on OKE deleted its own objects. Check with `kubectl get deploy,ds,pods`: only the shop from earlier modules (if you kept it) should be left.
+
+**Expected:** only the control plane has a taint, no node is unschedulable (`UNSCHED <none>`), zones are back to a/b/c and the `DEDICATED` and `AGENT` columns are empty.
 
 ## Troubleshooting
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
-| web Pods `0/1 Running`, never Ready | Redis or `redis-auth` missing: `/readyz` needs Redis | `kubectl get pods -l app=redis`; redo 1.1 |
-| `ErrImagePull` for `localhost/web:1.1` | 1.1 not loaded into kind | `lab start m05` |
-| curl loop shows only `000` | `web-nodeport` missing, or no web Pod Ready | `kubectl get svc web-nodeport; kubectl get pods -l app=web` |
-| 3.2 shows no errors | the loop ran from the VM (`localhost:30080`), or the restart came after the loop ended | run the loop with `kubectl exec load`, and start the restart within a few seconds |
-| `drain`: `cannot delete Pods that declare no controller … default/load` | the `load` Pod from Exercise 3 is still there | `kubectl delete pod load` |
-| `kubectl delete pod deaf` returns at once with `--wait=false` habits | the Pod still terminates in the background | `kubectl get pod deaf -w` |
-| `drain` says `cannot delete Pods not managed by ReplicationController…` | a bare Pod (from Ex 2) is still on the node | delete it, or add `--force` (it's gone for good) |
-| A node stays `SchedulingDisabled` | drain was interrupted | `kubectl uncordon <node>` |
-| `rollout status` waits forever | `progressDeadlineSeconds` removed by an edit | `kubectl apply -f 01-web.yaml` |
+| Pod `Pending`, event lists taints | a taint from an earlier step is still on a worker | `kubectl get nodes -o custom-columns=NAME:.metadata.name,TAINTS:.spec.taints`; remove with `<key>-` |
+| Pods all on one worker in Ex 3 | a worker is still cordoned | `kubectl uncordon lab-worker3` |
+| `lab-worker2` lost its zone label | 1.3 relabel not undone | `kubectl label node lab-worker2 topology.kubernetes.io/zone=zone-b --overwrite` |
+| `static-web` never appears | file copied to the wrong node or path, or YAML error | `podman exec lab-worker2 ls /etc/kubernetes/manifests`; `podman exec lab-worker2 journalctl -u kubelet --since -2min \| grep static` |
+| `high` Running at once, one `low` Pod Pending, no `Preempted` event | `high` was applied together with `low`, so it took the free space first | delete both files' objects, then apply `07-priority.mine.yaml`, wait, then `07-high.mine.yaml` |
+| `high` stays Pending for half a minute | normal: the preempted `low` Pod gets its 30 s grace period | wait |
+| apply fails with `quantities must match the regular expression` | the sed step was skipped, so the request is literally `LOW_CPU` or `HIGH_CPU` | recreate the `.mine.yaml` files as in Ex 7 |
+| `kubectl describe pod -l …` shows no Events | `describe` with a selector that matches several Pods omits events | describe one Pod: see "Reading a scheduling failure" |
+| DaemonSet update takes 2 minutes | the agent ignores SIGTERM; each Pod waits 30 s | expected (M4); a real agent handles SIGTERM |
+| DaemonSet shows 3 of 3, not 4 | the control-plane toleration was removed | `kubectl apply -f 05-daemonset.yaml` |

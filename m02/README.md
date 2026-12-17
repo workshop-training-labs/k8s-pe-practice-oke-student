@@ -421,7 +421,7 @@ kubectl auth can-i get secrets                                                  
 kubectl auth can-i get secrets --as=system:serviceaccount:default:default       # the Pods' identity: no
 ```
 
-**Why it matters:** protecting Secrets is three separate jobs. RBAC decides who can read them (M5). Encryption at rest protects etcd: on OKE, you give the cluster an OCI Vault key and Secrets are stored encrypted with it. Keeping them out of Git is the third: Day 4 moves `redis-auth` into OCI Vault and syncs it with External Secrets.
+**Why it matters:** protecting Secrets is three separate jobs. RBAC decides who can read them (M4). Encryption at rest protects etcd: on OKE, you give the cluster an OCI Vault key and Secrets are stored encrypted with it. Keeping them out of Git is the third: Day 4 moves `redis-auth` into OCI Vault and syncs it with External Secrets.
 
 **6.5 Rotate the password (and see what breaks).**
 
@@ -438,7 +438,7 @@ kubectl rollout restart deployment/web && kubectl rollout status deployment/web
 curl -s localhost:30080/api/info | jq '{hits, redis_error}'
 ```
 
-**Expected:** `hits` counting again from 1 (this Redis keeps no data on disk; M4 adds a volume) and `redis_error: null`.
+**Expected:** `hits` counting again from 1 (this Redis keeps no data on disk; M20 adds a volume) and `redis_error: null`.
 
 ## Exercise 7: ConfigMaps, env vs files, and when changes arrive (1.9)
 

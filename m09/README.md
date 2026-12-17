@@ -27,7 +27,7 @@ lab images m09                      # load Envoy Gateway's pre-pulled images int
 cp -r ~/lab/course/m09 ~/lab/work/ && cd ~/lab/work/m09
 ```
 
-**Why Gateway API, not Ingress?** The community ingress-nginx controller was retired in March 2026: no more releases or security fixes. Kubernetes recommends Gateway API, which splits the job between roles (platform team: `GatewayClass` and `Gateway`; app teams: `HTTPRoute`) and expresses weights, header matches and rewrites in the API instead of controller-specific annotations. The same `HTTPRoute` works with Envoy Gateway, Istio (M10) and Oracle's documented Envoy Gateway setup on OKE.
+**Why Gateway API, not Ingress?** The community ingress-nginx controller was retired in March 2026: no more releases or security fixes. Kubernetes recommends Gateway API, which splits the job between roles (platform team: `GatewayClass` and `Gateway`; app teams: `HTTPRoute`) and expresses weights, header matches and rewrites in the API instead of controller-specific annotations. The same `HTTPRoute` works with Envoy Gateway, Istio (M11) and Oracle's documented Envoy Gateway setup on OKE.
 
 > **Your track in this module:** Exercise 1: your track · Exercise 2: **kind** · Exercise 3: your track · Exercise 4: **OKE** · Break-fix challenge: your track.
 > OKE track: exercises marked **kind** run in context `kind-lab` (`kubectl config use-context kind-lab`); switch back with `kubectl config use-context oke`. Your prompt shows the context.
@@ -124,7 +124,7 @@ curl -s web-headless:8080/api/info; echo
 exit
 ```
 
-**Expected:** `web` resolves to one address, the ClusterIP (`10.96.139.95`). `web-headless` resolves to **five** addresses, the Pod IPs (`10.244.3.96`, `10.244.1.74`, …), in a different order on each lookup. With a headless Service the **client** picks the Pod: StatefulSets (M11), databases and gRPC clients that balance themselves use this.
+**Expected:** `web` resolves to one address, the ClusterIP (`10.96.139.95`). `web-headless` resolves to **five** addresses, the Pod IPs (`10.244.3.96`, `10.244.1.74`, …), in a different order on each lookup. With a headless Service the **client** picks the Pod: StatefulSets (M12), databases and gRPC clients that balance themselves use this.
 
 Use the full name with this `nslookup`: a short name like `web` makes it try every search domain in `/etc/resolv.conf` (`options ndots:5`), and it prints an `NXDOMAIN` line for each one that fails.
 
@@ -316,7 +316,7 @@ Weights belong to the route rule, not to the Pods: v1 has 3 Pods and v2 has 2, y
 5. **If it doesn't, roll back instantly:** set v2's weight to 0. No redeploy, no Pod restarts, and only the canary slice was ever exposed.
 6. **Finish:** once v2 has had 100% for a while, delete v1 (or scale it to 0); v2 becomes the new stable version.
 
-**Argo Rollouts** and **Flagger** automate steps 3-5: they change the weights on a schedule, query metrics (for example a Prometheus error rate) at each step, and roll back on their own when a check fails. Both work with Gateway API and Istio (M10).
+**Argo Rollouts** and **Flagger** automate steps 3-5: they change the weights on a schedule, query metrics (for example a Prometheus error rate) at each step, and roll back on their own when a check fails. Both work with Gateway API and Istio (M11).
 
 | Strategy | What changes | Rollback | Cost |
 |---|---|---|---|
@@ -347,7 +347,7 @@ httproute/default/web/rule/1
 httproute/default/web/rule/2
 ```
 
-One virtual host for `shop.lab` on the Gateway's `http` listener, and one Envoy **cluster** (a pool of upstream endpoints) per route rule. You never wrote Envoy configuration: the controller translated the Gateway API objects into it. The admin interface on port 19000 is the same one Istio's proxies expose in M10.
+One virtual host for `shop.lab` on the Gateway's `http` listener, and one Envoy **cluster** (a pool of upstream endpoints) per route rule. You never wrote Envoy configuration: the controller translated the Gateway API objects into it. The admin interface on port 19000 is the same one Istio's proxies expose in M11.
 
 **Going further:** [gateway-map.md](gateway-map.md) follows one request through every box this exercise builds, with the YAML line behind each one. It also compares Envoy's control plane with its data plane, and shows which URL reaches v1 and v2, with `curl` and in Chrome.
 
@@ -457,7 +457,7 @@ kubectl get crd -o name | grep -c gateway.networking.k8s.io
 
 > **On OKE:** in context `oke`: `kubectl delete gateway shop` and `kubectl delete -f 03-routes.yaml -f 01-app.yaml --ignore-not-found`, then `kill %1` for the port-forward. Skip the `helm uninstall`, namespace and CRD lines there: Envoy Gateway on OKE is shared by the class. Delete `web-nlb` (Exercise 4) if you haven't: it costs money.
 
-**Expected:** this takes about 3 minutes (the namespace waits for its Pods). Only `kubernetes` is left in `kubectl get svc`, and **10** Gateway API CRDs remain: they are standard Kubernetes APIs, and M10 uses them with Istio.
+**Expected:** this takes about 3 minutes (the namespace waits for its Pods). Only `kubernetes` is left in `kubectl get svc`, and **10** Gateway API CRDs remain: they are standard Kubernetes APIs, and M11 uses them with Istio.
 
 ## Troubleshooting
 

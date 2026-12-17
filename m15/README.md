@@ -1,332 +1,335 @@
-# M15 · API gateway: APISIX, with TLS and tokens at the front door
+# M15 · Identity: OpenLDAP, Keycloak and OpenID Connect
 
-Outline topic 4.5, plus the integrated security lab. You put Apache APISIX in front of the shop, route to it with a plain Ingress and with APISIX's own ApisixRoute, protect the API with keys and a rate limit, and finish with the pieces of M13 and M14 at the gateway: HTTPS from a cert-manager certificate, and Keycloak tokens checked before a request reaches the app.
+Outline topic 4.4, plus the LDAP note. You run a company directory (OpenLDAP), put Keycloak in front of it as the identity provider, read the tokens it issues, and sign in to a small web app with OpenID Connect, as an LDAP user, with group membership arriving as a claim.
 
-> **Ticket KG-115** · from: partnerships
+> **Ticket KG-115** · from: HR and IT
 >
-> "Partners want our product API, with keys and fair limits, and the shop's own API must serve signed-in customers only."
+> "Staff should sign in with the company directory, not shared passwords. Leaving the company must mean losing access everywhere."
 >
-> **Done when:** APISIX routes the shop, checks API keys, limits the rate, and accepts only TLS and valid tokens (Exercises 1-4).
+> **Done when:** an LDAP user signs in to an app through Keycloak with OpenID Connect, with their groups (Exercises 1-4).
 
 **Time:** about 2 hours.
 
 Key terms: [GLOSSARY.md#m15](../GLOSSARY.md#m15)
 
-**You need:** the kind cluster. Behind? `lab start m15`. APISIX, cert-manager and Keycloak are installed here and removed in the clean-up.
+**You need:** the kind cluster. Behind? `lab start m15`. OpenLDAP and Keycloak are installed here and removed in the clean-up.
 
 ## Before you start
 
 ```bash
 lab status
 lab images m15                      # load this module's pre-pulled images into kind (1-3 min)
-ls ~/lab/charts/apisix-*.tgz ~/lab/charts/cert-manager-*.tgz ~/lab/charts/keycloakx-*.tgz
+ls ~/lab/charts/openldap-stack-ha-*.tgz ~/lab/charts/keycloakx-*.tgz
 cp -r ~/lab/course/m15 ~/lab/work/ && cd ~/lab/work/m15
-kubectl create namespace gateway
-kubectl create namespace shop
+kubectl create namespace identity
+kubectl config set-context --current --namespace=identity
 ```
 
-**What a gateway adds.** M9's Gateway and M10's mesh route traffic. An **API gateway** also applies **policy** at the edge: who may call (keys, tokens), how often (rate limits), over what (TLS). Apps behind it stay simple: they never see a request that failed those checks. APISIX's **Ingress Controller** watches Kubernetes objects (Ingress, ApisixRoute, ApisixConsumer, ApisixTls) and pushes the resulting configuration to APISIX; no database (etcd) is needed for that.
+**Who does what.** **LDAP** is a directory: it stores people, groups and passwords, and answers "is this password right?" and "who is in this group?". **Keycloak** is an identity provider: it shows the login page, checks the password (here, against LDAP), and issues signed **tokens** that apps trust. **OpenID Connect (OIDC)** is the protocol between app, browser and Keycloak. Apps never see a password; they see a token, and check its signature.
 
 > **Your track in this module:** Exercise 1: **kind** · Exercise 2: **kind** · Exercise 3: **kind** · Exercise 4: **kind** · Break-fix challenge: **kind**.
 > OKE track: this whole module runs on kind: `kubectl config use-context kind-lab` now, and back with `kubectl config use-context oke` at the end. Your prompt shows the context.
 
-## Exercise 1: Install APISIX
+## Exercise 1: A directory with OpenLDAP
 
 **Where:** kind, whatever your track
 
-*In the story:* partnerships wants a front door for the shop's API that partners can use safely.
+*In the story:* HR keeps the staff list. Put it in a directory the platform can read.
+
+**1.1 Install.**
 
 ```bash
-cat apisix-values.yaml
-helm install apisix ~/lab/charts/apisix-*.tgz -n gateway -f apisix-values.yaml --wait
-kubectl -n gateway get pods,svc
-kubectl get ingressclass
+kubectl create secret generic ldap-admin \
+  --from-literal=LDAP_ADMIN_PASSWORD="$(openssl rand -hex 10)" \
+  --from-literal=LDAP_CONFIG_ADMIN_PASSWORD="$(openssl rand -hex 10)"
+cat openldap-values.yaml
+helm install openldap ~/lab/charts/openldap-stack-ha-*.tgz -f openldap-values.yaml --wait
+kubectl get pods,svc -l release=openldap
 ```
 
 **Expected** (about 40 seconds):
 
 ```
-NAME                                            READY   STATUS    RESTARTS   AGE
-pod/apisix-6c84fd6c4d-2d2sq                     1/1     Running   0          40s
-pod/apisix-ingress-controller-95c5f4f59-cvnkl   2/2     Running   0          40s
-NAME                                TYPE        CLUSTER-IP      EXTERNAL-IP   PORT(S)                      AGE
-service/apisix-admin                ClusterIP   10.96.78.97     <none>        9180/TCP                     40s
-service/apisix-control              ClusterIP   10.96.154.252   <none>        9090/TCP                     40s
-service/apisix-gateway              NodePort    10.96.210.57    <none>        80:30080/TCP,443:30443/TCP   40s
-service/apisix-ingress-controller   ClusterIP   10.96.43.69     <none>        8080/TCP                     40s
-NAME     CONTROLLER                                    PARAMETERS                                     AGE
-apisix   apisix.apache.org/apisix-ingress-controller   GatewayProxy.apisix.apache.org/apisix-config   40s
+NAME             READY   STATUS    RESTARTS   AGE
+pod/openldap-0   1/1     Running   0          41s
+NAME                        TYPE        CLUSTER-IP      EXTERNAL-IP   PORT(S)           AGE
+service/openldap            ClusterIP   10.96.135.197   <none>        389/TCP,636/TCP   41s
+service/openldap-headless   ClusterIP   None            <none>        389/TCP,636/TCP   41s
 ```
 
-Two Pods: **APISIX** (the data plane, which handles every request) and the **controller**. The gateway listens on NodePorts 30080 (HTTP) and 30443 (HTTPS), which kind maps to the VM. The IngressClass `apisix` is how Ingress objects choose this controller. The Admin API (9180) is internal; its key is in the Secret `apisix-admin-credentials`, and the controller uses it.
+One Pod and a Service on 389 (LDAP) and 636 (LDAPS). The values turn replication and the extra tools off (the chart's defaults, 3 replicas and a password self-service app, are sized for production) and replace the chart's demo entries with just the root `dc=shop,dc=lab`, so the directory starts empty.
 
-## Exercise 2: Route to the shop
-
-**Where:** kind, whatever your track
-
-*In the story:* partners reach the shop through the gateway, not around it.
-
-**2.1 A plain Ingress.**
+**1.2 Load people and groups.**
 
 ```bash
-cat 01-web.yaml
-kubectl apply -f 01-web.yaml
-kubectl -n shop rollout status deploy/web
-until curl -s -o /dev/null -w '%{http_code}' -H 'Host: shop.lab' localhost:30080/ | grep -q 200; do sleep 1; done   # the first route takes a few seconds
-curl -s -H 'Host: shop.lab' localhost:30080/api/info | jq '{title, pod}'
-curl -s -i localhost:30080/ | grep -E '^HTTP|^Server|error_msg'
+LDAP_PW=$(kubectl get secret ldap-admin -o jsonpath='{.data.LDAP_ADMIN_PASSWORD}' | base64 -d)
+kubectl port-forward svc/openldap 1389:389 >/dev/null & sleep 2
+ldapadd -x -H ldap://127.0.0.1:1389 -D cn=admin,dc=shop,dc=lab -w "$LDAP_PW" -f users.ldif
+for u in alice bob carol; do ldappasswd -x -H ldap://127.0.0.1:1389 -D cn=admin,dc=shop,dc=lab -w "$LDAP_PW" -s "Shop-$u-2026" uid=$u,ou=people,dc=shop,dc=lab; done
+ldapsearch -x -H ldap://127.0.0.1:1389 -D cn=admin,dc=shop,dc=lab -w "$LDAP_PW" -b dc=shop,dc=lab '(objectClass=groupOfNames)' cn member
+ldapwhoami -x -H ldap://127.0.0.1:1389 -D uid=bob,ou=people,dc=shop,dc=lab -w Shop-bob-2026
 ```
 
 **Expected:**
 
 ```
-deployment "web" successfully rolled out
-{
-  "title": "M15 behind APISIX",
-  "pod": "web-6c4c5895d9-2h8zq"
-}
-HTTP/1.1 404 Not Found
-Server: APISIX/3.21.0
-{"error_msg":"404 Route Not Found"}
+adding new entry "ou=people,dc=shop,dc=lab"
+adding new entry "ou=groups,dc=shop,dc=lab"
+adding new entry "uid=alice,ou=people,dc=shop,dc=lab"
+adding new entry "uid=bob,ou=people,dc=shop,dc=lab"
+adding new entry "uid=carol,ou=people,dc=shop,dc=lab"
+adding new entry "cn=shop-admins,ou=groups,dc=shop,dc=lab"
+adding new entry "cn=shop-staff,ou=groups,dc=shop,dc=lab"
+dn: cn=shop-admins,ou=groups,dc=shop,dc=lab
+cn: shop-admins
+member: uid=alice,ou=people,dc=shop,dc=lab
+dn: cn=shop-staff,ou=groups,dc=shop,dc=lab
+cn: shop-staff
+member: uid=alice,ou=people,dc=shop,dc=lab
+member: uid=carol,ou=people,dc=shop,dc=lab
+...
+dn:uid=bob,ou=people,dc=shop,dc=lab
 ```
 
-A standard Ingress, nothing APISIX-specific but `ingressClassName: apisix`. Routing is by host: `Host: shop.lab` matches; a request without it gets APISIX's 404. Later routes reach APISIX in under a second.
+Seven entries, the two groups with their members, and Bob's password works for a **bind**, which is how anything checks an LDAP password.
 
-**Predict:** you'll add an API route with a key. Will the page at `/` need the key too?
-
-## Exercise 3: API keys and a rate limit
+## Exercise 2: Keycloak as the identity provider (4.4)
 
 **Where:** kind, whatever your track
 
-*In the story:* each partner gets a key, and no partner may flood the shop.
+*In the story:* one place where staff sign in, for every app the platform runs.
 
-**3.1 Create the key and the route.**
-
-```bash
-kubectl -n shop create secret generic partner-key --from-literal=key="$(openssl rand -hex 12)"
-cat 02-api-route.yaml
-kubectl apply -f 02-api-route.yaml
-sleep 3; kubectl -n shop get apisixroute,apisixconsumer
-```
-
-**Expected:**
-
-```
-secret/partner-key created
-apisixroute.apisix.apache.org/shop-api created
-apisixconsumer.apisix.apache.org/partner created
-NAME                                     HOSTS          URIS         AGE
-apisixroute.apisix.apache.org/shop-api   ["shop.lab"]   ["/api/*"]   4s
-NAME                                       AGE
-apisixconsumer.apisix.apache.org/partner   4s
-```
-
-An **ApisixRoute** is APISIX's own route object: matches plus **plugins**. Here `key-auth` (callers must send a known key) and `limit-count` (5 requests a minute per consumer). An **ApisixConsumer** is a caller; its key comes from the Secret, so no key sits in Git.
-
-**3.2 Call it.**
+**2.1 Install.**
 
 ```bash
-curl -s -i -H 'Host: shop.lab' localhost:30080/api/info | grep -E '^HTTP|message'
-KEY=$(kubectl -n shop get secret partner-key -o jsonpath='{.data.key}' | base64 -d)
-for i in $(seq 7); do curl -s -o /dev/null -w '%{http_code} ' -H 'Host: shop.lab' -H "apikey: $KEY" localhost:30080/api/info; done; echo
-curl -s -D- -o /dev/null -H 'Host: shop.lab' -H "apikey: $KEY" localhost:30080/api/info | grep -iE '^HTTP|^x-ratelimit'
-curl -s -i -H 'Host: shop.lab' -H 'apikey: wrong' localhost:30080/api/info | grep -E '^HTTP|message'
-curl -s -o /dev/null -w '%{http_code}\n' -H 'Host: shop.lab' localhost:30080/
-```
-
-**Expected:**
-
-```
-HTTP/1.1 401 Unauthorized
-{"message":"Missing API key in request"}
-200 200 200 200 200 429 429
-HTTP/1.1 429 Too Many Requests
-X-RateLimit-Limit: 5
-X-RateLimit-Remaining: 0
-X-RateLimit-Reset: 59.91
-HTTP/1.1 401 Unauthorized
-{"message":"Invalid API key in request"}
-200
-```
-
-No key: 401. A good key: five calls, then 429 until the minute is over (the headers tell the caller when). A wrong key: 401 with a different message. The page `/` is a different route (the Ingress) and stays open. The web app saw none of the refused requests.
-
-## Exercise 4: Integrated security: TLS and tokens at the gateway
-
-**Where:** kind, whatever your track
-
-*In the story:* the shop's own API: HTTPS, and signed-in customers only (the token from Module 14).
-
-**4.1 HTTPS with a cert-manager certificate** (the lab CA from M13).
-
-```bash
-helm install cert-manager ~/lab/charts/cert-manager-*.tgz -n cert-manager --create-namespace --set crds.enabled=true --wait
-cat 03-tls.yaml
-kubectl apply -f 03-tls.yaml
-kubectl -n shop wait --for=condition=Ready certificate/shop-tls --timeout=60s
-kubectl -n cert-manager get secret lab-root-ca -o jsonpath='{.data.ca\.crt}' | base64 -d > lab-root-ca.crt
-kubectl -n shop get apisixtls
-curl -s -o /dev/null -w '%{http_code} HTTP/%{http_version}\n' --cacert lab-root-ca.crt --resolve shop.lab:30443:127.0.0.1 https://shop.lab:30443/
-curl -s -o /dev/null --resolve shop.lab:30443:127.0.0.1 https://shop.lab:30443/; echo "exit $?"
-echo | openssl s_client -connect 127.0.0.1:30443 -servername shop.lab 2>/dev/null | openssl x509 -noout -issuer -ext subjectAltName
-```
-
-**Expected** (cert-manager takes 10 seconds to 1.5 minutes):
-
-```
-certificate.cert-manager.io/shop-tls condition met
-NAME       SNIS           SECRET NAME   SECRET NAMESPACE   AGE
-shop-tls   ["shop.lab"]   shop-tls      shop               0s
-200 HTTP/2
-exit 60
-issuer=CN=K8s PE Lab Root CA
-X509v3 Subject Alternative Name: critical
-    DNS:shop.lab
-```
-
-An **ApisixTls** hands the certificate Secret to APISIX, which picks the certificate by the name the client asks for (SNI) and follows the Secret, so renewals need no restart (unlike M13's nginx). With the lab CA, curl trusts it (and speaks HTTP/2); without, exit 60.
-
-**4.2 Keycloak** (as in M14, but reached at its in-cluster address).
-
-```bash
-kubectl create namespace identity
-kubectl -n identity create secret generic kc-admin --from-literal=password="$(openssl rand -hex 10)"
+kubectl create secret generic kc-admin --from-literal=password="$(openssl rand -hex 10)"
 cat keycloak-values.yaml
-helm install keycloak ~/lab/charts/keycloakx-*.tgz -n identity -f keycloak-values.yaml
-kubectl -n identity rollout status statefulset/keycloak-keycloakx --timeout=300s
-KC="kubectl -n identity exec -i keycloak-keycloakx-0 -- /opt/keycloak/bin/kcadm.sh"
-$KC config credentials --server http://localhost:8080 --realm master --user admin \
-  --password "$(kubectl -n identity get secret kc-admin -o jsonpath='{.data.password}' | base64 -d)"
-$KC create realms -s realm=shop -s enabled=true
-$KC create clients -r shop -s clientId=shop-cli -s publicClient=true -s directAccessGrantsEnabled=true -s standardFlowEnabled=false
-$KC create users -r shop -s username=alice -s enabled=true -s email=alice@shop.lab -s emailVerified=true -s firstName=Alice -s lastName=Admin
-$KC set-password -r shop --username alice --new-password Shop-alice-2026
+helm install keycloak ~/lab/charts/keycloakx-*.tgz -f keycloak-values.yaml
+kubectl rollout status statefulset/keycloak-keycloakx --timeout=300s
+curl -s localhost:30091/realms/master/.well-known/openid-configuration | jq '{issuer, authorization_endpoint, token_endpoint, jwks_uri}'
 ```
 
-**Expected** (Keycloak is Ready in 25 to 60 seconds):
+**Expected** (Keycloak is Ready in 30 to 60 seconds; the first time, a startup probe may fail once while it boots):
 
 ```
 statefulset rolling update complete 1 pods at revision keycloak-keycloakx-…
-Logging into http://localhost:8080 as user admin of realm master
-Created new realm with id 'shop'
-Created new client with id 'c6c1ca8a-…'
-Created new user with id '2da85765-…'
+{
+  "issuer": "http://localhost:30091/realms/master",
+  "authorization_endpoint": "http://localhost:30091/realms/master/protocol/openid-connect/auth",
+  "token_endpoint": "http://localhost:30091/realms/master/protocol/openid-connect/token",
+  "jwks_uri": "http://localhost:30091/realms/master/protocol/openid-connect/certs"
+}
 ```
 
-This time Alice is a local Keycloak user (no LDAP), and the client `shop-cli` is public: it stands for a command-line tool that asks for a token.
+The discovery document lists the endpoints every OIDC client uses. `start-dev` means an embedded database and plain HTTP: fine for a lab, never for production (there: a real database, TLS, and `start --optimized`).
 
-**4.3 Require a token at the gateway.** A token's issuer must match what APISIX expects, so you get the token from inside the cluster, through a toolbox Pod, at the same address APISIX uses.
+Open **http://localhost:30091** in Chrome on the desktop and sign in as `admin` with `kubectl get secret kc-admin -o jsonpath='{.data.password}' | base64 -d`. Keep the console open: everything you create below appears there.
+
+**2.2 A realm and a client, with the admin CLI.**
 
 ```bash
-kubectl -n shop run toolbox --image=docker.io/curlimages/curl:latest -- sleep infinity
-kubectl -n shop wait --for=condition=Ready pod/toolbox --timeout=60s
-KCURL=http://keycloak-keycloakx-http.identity.svc/realms/shop
-TOKEN=$(kubectl -n shop exec toolbox -- curl -s -X POST $KCURL/protocol/openid-connect/token \
-  -d grant_type=password -d client_id=shop-cli -d username=alice -d password=Shop-alice-2026 | jq -r .access_token)
-echo "token is ${#TOKEN} characters"
-echo "$TOKEN" | cut -d. -f2 | tr '_-' '/+' | base64 -d 2>/dev/null | jq '{iss, azp, preferred_username, exp: (.exp|todate)}'
-cat 04-jwt-route.yaml
-kubectl apply -f 04-jwt-route.yaml
-sleep 3
-H="--cacert lab-root-ca.crt --resolve shop.lab:30443:127.0.0.1"
-curl -s -o /dev/null -w 'no token: %{http_code}\n' $H https://shop.lab:30443/api/info
-curl -s -o /dev/null -w 'API key: %{http_code}\n' $H -H "apikey: $KEY" https://shop.lab:30443/api/info
-curl -s $H -H "Authorization: Bearer $TOKEN" https://shop.lab:30443/api/info | jq -r .title
-curl -s -o /dev/null -w 'tampered: %{http_code}\n' $H -H "Authorization: Bearer ${TOKEN%?????}AAAAA" https://shop.lab:30443/api/info
-kubectl -n gateway logs deploy/apisix --tail=20 | grep -o 'OIDC introspection failed: [^,]*' | tail -1
-curl -s -D- -o /dev/null $H https://shop.lab:30443/api/info | grep -iE '^HTTP|^www-auth'
+KC="kubectl exec -i keycloak-keycloakx-0 -- /opt/keycloak/bin/kcadm.sh"
+$KC config credentials --server http://localhost:8080 --realm master --user admin \
+  --password "$(kubectl get secret kc-admin -o jsonpath='{.data.password}' | base64 -d)"
+$KC create realms -s realm=shop -s enabled=true
+CID=$($KC create clients -r shop -i -s clientId=shop-web -s publicClient=false \
+  -s standardFlowEnabled=true -s directAccessGrantsEnabled=true \
+  -s 'redirectUris=["http://localhost:8090/callback"]' \
+  -s 'attributes={"post.logout.redirect.uris":"http://localhost:8090/"}')
+echo "client id: $CID"
+$KC create clients/$CID/protocol-mappers/models -r shop -s name=groups -s protocol=openid-connect \
+  -s protocolMapper=oidc-group-membership-mapper \
+  -s 'config={"claim.name":"groups","full.path":"false","id.token.claim":"true","access.token.claim":"true","userinfo.token.claim":"true"}'
+CLIENT_SECRET=$($KC get clients/$CID/client-secret -r shop | jq -r .value)
+echo "secret is ${#CLIENT_SECRET} characters"
 ```
 
 **Expected:**
 
 ```
-token is 1299 characters
-{
-  "iss": "http://keycloak-keycloakx-http.identity.svc/realms/shop",
-  "azp": "shop-cli",
-  "preferred_username": "alice",
-  "exp": "2026-12-04T01:23:37Z"
-}
-apisixroute.apisix.apache.org/shop-api configured
-no token: 401
-API key: 401
-M15 behind APISIX
-tampered: 401
-OIDC introspection failed: jwt signature verification failed: Verification failed
-HTTP/2 401
-www-authenticate: Bearer realm="apisix"
+Logging into http://localhost:8080 as user admin of realm master
+Created new realm with id 'shop'
+client id: 9823cb9a-e402-4328-8b42-53c79314a3c6
+Created new model with id 'fbb07188-…'
+secret is 86 characters
 ```
 
-The same route, a different plugin: `openid-connect` in `bearer_only` mode checks the token's signature against Keycloak's public keys (`use_jwks`), and its issuer and expiry. The API key no longer works; a valid token does; changing five characters breaks the signature. The app code didn't change at all: that's the point of a gateway. The request now passed through TLS (M13) and token validation (M14) before reaching the Pod.
+Realm `shop` and client `shop-web` appear in the console (Keycloak 26 makes 86-character client secrets). A **realm** is a separate user space with its own login page and signing keys (one per application domain or tenant); a **client** is an application allowed to ask for tokens, with its allowed redirect URIs. The group mapper puts group names into tokens as a `groups` claim.
 
-**Predict:** the token expires in 5 minutes. What does the same curl return in 6 minutes?
+**2.3 Connect Keycloak to LDAP (user federation).**
+
+```bash
+LID=$($KC create components -r shop -i -s name=shop-ldap -s providerId=ldap \
+  -s providerType=org.keycloak.storage.UserStorageProvider \
+  -s 'config.vendor=["other"]' -s 'config.editMode=["READ_ONLY"]' -s 'config.enabled=["true"]' \
+  -s 'config.connectionUrl=["ldap://openldap.identity.svc.cluster.local:389"]' \
+  -s 'config.authType=["simple"]' -s 'config.bindDn=["cn=admin,dc=shop,dc=lab"]' \
+  -s "config.bindCredential=[\"$LDAP_PW\"]" \
+  -s 'config.usersDn=["ou=people,dc=shop,dc=lab"]' -s 'config.userObjectClasses=["inetOrgPerson"]' \
+  -s 'config.usernameLDAPAttribute=["uid"]' -s 'config.rdnLDAPAttribute=["uid"]' -s 'config.uuidLDAPAttribute=["entryUUID"]')
+$KC create components -r shop -s name=groups -s providerId=group-ldap-mapper \
+  -s providerType=org.keycloak.storage.ldap.mappers.LDAPStorageMapper -s parentId=$LID \
+  -s 'config."groups.dn"=["ou=groups,dc=shop,dc=lab"]' -s 'config."group.name.ldap.attribute"=["cn"]' \
+  -s 'config."group.object.classes"=["groupOfNames"]' -s 'config."membership.ldap.attribute"=["member"]' \
+  -s 'config."membership.attribute.type"=["DN"]' -s 'config.mode=["READ_ONLY"]'
+$KC create user-storage/$LID/sync?action=triggerFullSync -r shop -o
+$KC get users -r shop --fields username,email | jq -c '.[]'
+$KC get groups -r shop --fields name | jq -c '.[]'
+```
+
+**Expected:**
+
+```
+{
+  "ignored" : false,
+  "added" : 0,
+  "updated" : 3,
+  "removed" : 0,
+  "failed" : 0,
+  "status" : "0 imported users, 3 updated users"
+}
+{"username":"alice","email":"alice@shop.lab"}
+{"username":"bob","email":"bob@shop.lab"}
+{"username":"carol","email":"carol@shop.lab"}
+{"name":"shop-admins"}
+{"name":"shop-staff"}
+```
+
+`updated 3`, not `added`: creating the provider already imported the users, and the full sync found them unchanged. Keycloak lists alice, bob and carol (read-only, from LDAP) and the groups `shop-admins` and `shop-staff`. Passwords stay in LDAP: at each login, Keycloak binds to LDAP as the user, exactly as `ldapwhoami` did.
+
+**Why it matters:** this is how most companies connect cloud-native apps to an existing directory (Active Directory is LDAP too): the apps speak OIDC, Keycloak speaks LDAP, nobody migrates passwords.
+
+## Exercise 3: Read a token (4.4)
+
+**Where:** kind, whatever your track
+
+*In the story:* look inside what a sign-in hands an app, so you can tell the auditors exactly what an app learns about a person.
+
+```bash
+TOKEN=$(curl -s -X POST localhost:30091/realms/shop/protocol/openid-connect/token \
+  -d grant_type=password -d client_id=shop-web -d "client_secret=$CLIENT_SECRET" \
+  -d username=alice -d password=Shop-alice-2026 -d scope=openid | jq -r .access_token)
+echo "$TOKEN" | cut -d. -f1 | base64 -d 2>/dev/null | jq .
+echo "$TOKEN" | cut -d. -f2 | tr '_-' '/+' | base64 -d 2>/dev/null | jq '{iss, sub, aud, azp, exp: (.exp|todate), preferred_username, email, groups}'
+curl -s localhost:30091/realms/shop/protocol/openid-connect/certs | jq '.keys[] | {kid, alg, use}'
+```
+
+**Expected:**
+
+```
+{ "alg": "RS256", "typ": "JWT", "kid": "xik9MKbzvvYRP5JL18sRu7qvoQNd9vQrcAcoKdXv4hw" }
+{
+  "iss": "http://localhost:30091/realms/shop",
+  "sub": "ba34697d-7d20-4a08-a5b7-d71b118021ee",
+  "aud": "account",
+  "azp": "shop-web",
+  "exp": "2026-12-04T00:15:37Z",
+  "preferred_username": "alice",
+  "email": "alice@shop.lab",
+  "groups": [ "shop-admins", "shop-staff" ]
+}
+{ "kid": "xik9MKbzvvYRP5JL18sRu7qvoQNd9vQrcAcoKdXv4hw", "alg": "RS256", "use": "sig" }
+{ "kid": "-4MH3Kiv5H7wOCz61dt3Ykw-O_xxn3yPnOYeVW03inM", "alg": "RSA-OAEP", "use": "enc" }
+```
+
+(jq prints the header and arrays over several lines.) The header names the signing algorithm and a `kid` that matches the realm's signing key at `/certs`. The payload holds the issuer, Alice's username, email and groups, and an expiry 5 minutes away. `azp` (authorized party) is the client that asked; this access token's `aud` is Keycloak's own `account` service, while the **ID token** the app gets in Exercise 4 has `aud shop-web`. Anyone can read a token; only Keycloak's private key can **sign** one, and apps check the signature with the public key from `/certs`.
+
+The `password` grant is used here only to look at a token from the terminal: real apps never handle the user's password (it's deprecated in OAuth 2.1). They use the **authorization code** flow, next.
+
+## Exercise 4: Sign in to an app with OIDC (4.4)
+
+**Where:** kind, whatever your track
+
+*In the story:* the first app to use company sign-in instead of shared passwords.
+
+```bash
+cat oidc-app/app.py | head -30
+podman build -t localhost/oidc-app:1.0 oidc-app/
+podman rm -f oidc-app 2>/dev/null
+podman run -d --name oidc-app --network host \
+  -e OIDC_ISSUER=http://localhost:30091/realms/shop -e OIDC_CLIENT_ID=shop-web \
+  -e OIDC_CLIENT_SECRET="$CLIENT_SECRET" -e SESSION_SECRET="$(openssl rand -hex 16)" \
+  localhost/oidc-app:1.0
+sleep 3; curl -s localhost:8090/
+```
+
+**Expected:** the build takes 10 seconds to 2 minutes (pip, depending on the cache). The app answers with a "Sign in with Keycloak" link. It runs on the VM, not in kind, so that the browser and the app reach Keycloak at the **same** address: the issuer in the token must be exactly the issuer the app was told.
+
+In Chrome on the desktop open **http://localhost:8090**, choose **Sign in with Keycloak**, and log in as **bob** (`Shop-bob-2026`), then sign out and log in as **alice**.
+
+**Expected:** Keycloak's login page for realm `shop`; after login the app shows the ID token's claims. For Bob:
+
+```
+Hello Bob Buyer
+aud            shop-web
+azp            shop-web
+email          bob@shop.lab
+iss            http://localhost:30091/realms/shop
+nonce          JvPDZA4hSIOoBieroHFo
+preferred_username   bob
+typ            ID
+...
+```
+
+No `groups` line for Bob; Alice's page adds `groups ['shop-admins', 'shop-staff']`. The address bar shows the dance: `/login` → Keycloak `…/auth?…&code_challenge=…` → `/callback?state=…&code=…` → `/`.
+
+```bash
+podman logs oidc-app | tail -6
+```
+
+**Expected:** `GET /login … 302 Found`, `GET /callback?state=…&session_state=…&iss=…&code=… 307 Temporary Redirect`, `GET / … 200 OK`.
+
+(Keycloak marks its cookies `Secure` even over plain HTTP. Chrome treats `http://localhost` as a secure origin, so this works in the lab; from any other host name, the login would fail with `Restart login cookie not found`.)
+
+**What happened in those redirects:** the app sent the browser to Keycloak with a **state** (against forged callbacks) and a **PKCE code challenge** (so a stolen code is useless). Keycloak authenticated the user against LDAP and sent the browser back with a one-time **code**. The app exchanged the code, plus its client secret and the PKCE verifier, for tokens over a back channel, and checked the ID token's signature, issuer, audience and expiry before trusting a single claim.
+
+**Where this goes next:** M16 puts the same Keycloak in front of APIs (APISIX validates tokens, so services don't have to), and M19 signs into Argo CD with it. On OKE, OCI IAM Identity Domains play Keycloak's role, and Kubernetes itself can accept OIDC tokens for `kubectl` (structured authentication configuration). On OKE this is configured per cluster and needs an **Enhanced** cluster; it isn't on by default.
 
 ## Break-fix challenge
 
 **Where:** kind, whatever your track
 
-*In the story:* a partner's calls suddenly fail after a gateway change.
+*In the story:* after a change, nobody from the directory can sign in.
 
 ```bash
-kubectl -n shop patch ingress web --type=merge -p '{"spec":{"ingressClassName":"nginx"}}'
+$KC update clients/$CID -r shop -s 'redirectUris=["http://localhost:8091/callback"]'
 ```
 
-**Symptom:** `curl -s -H 'Host: shop.lab' localhost:30080/` returns `{"error_msg":"404 Route Not Found"}`. The Pods are fine. Find out why, and fix it.
+Signing in to http://localhost:8090 now fails on Keycloak's page. Read the message, find the cause in the client's settings (console or `$KC get clients/$CID -r shop --fields redirectUris`), and fix it.
 
-<details><summary>Hint</summary>
+<details><summary>Hint, then the fix</summary>
 
-Which controller is supposed to read this Ingress? `kubectl -n shop get ingress web` and `kubectl get ingressclass`.
+Keycloak shows `Invalid parameter: redirect_uri`. The app asks to come back to `http://localhost:8090/callback`, which is no longer in the client's allowed list. Keycloak refuses to send a code anywhere that isn't registered: that is what stops an attacker from redirecting codes to their own site. Fix: `$KC update clients/$CID -r shop -s 'redirectUris=["http://localhost:8090/callback"]'`. Never use a wildcard `*` redirect in production.
 
 </details>
 
-<details><summary>Answer</summary>
-
-```
-NAME   CLASS   HOSTS      ADDRESS   PORTS   AGE
-web    nginx   shop.lab             80      18m
-```
-
-The Ingress asks for class `nginx`, which no controller in this cluster serves, so nothing reads it: no error, no events (`kubectl describe` shows `Events: <none>`). APISIX removed the route. Fix:
-
-```bash
-kubectl -n shop patch ingress web --type=merge -p '{"spec":{"ingressClassName":"apisix"}}'
-```
-
-The page is back at once (200).
-
-</details>
-
-**Close the ticket (KG-115):** show partnerships a partner key that works, a missing key refused, the rate limit answering `429` (Exercise 3), and a request without a valid token refused at the gateway (Exercise 4).
-
-## End of Day 4 at Kestrel Goods
-
-> Partners have their API keys, the audit findings are closed, and staff sign in with the company directory. At 18:10 the cloud provider emails: "Your Kubernetes minor version reaches end of support next month." The platform lead forwards it with one line: "Tomorrow morning, without downtime. Then we launch."
->
-> **Tomorrow's first ticket:** KG-116.
+**Close the ticket (KG-115):** show HR and IT a staff member from the directory signing in to the app through Keycloak (Exercise 4), and the token's claims that tell the app who they are (Exercise 3).
 
 ## Clean-up
 
 ```bash
-unset TOKEN KEY KC KCURL H
-kubectl -n shop delete pod toolbox --now
-helm uninstall keycloak -n identity --wait
-helm uninstall cert-manager -n cert-manager --wait
-helm uninstall apisix -n gateway --wait
-kubectl delete clusterissuer selfsigned lab-ca
-kubectl delete namespace shop identity cert-manager gateway
-kubectl get crd -o name | grep -E 'cert-manager.io|apisix.apache.org' | xargs -r kubectl delete
+podman rm -f oidc-app; podman rmi localhost/oidc-app:1.0
+kill %1 2>/dev/null
+helm uninstall keycloak openldap --wait
+kubectl config set-context --current --namespace=default
+kubectl delete namespace identity
 ```
 
-**Expected** (about 50 seconds): Helm reports that it kept the CRDs ("kept due to the resource policy"); the last line deletes the cert-manager and APISIX ones. The Gateway API CRDs stay: other modules use them. Never delete CRDs like this on a shared cluster.
+**Expected** (a few seconds): the namespace and everything in it (Secrets, PVCs if any) are gone, and your context is back on `default`.
 
 ## Troubleshooting
 
-| Symptom | Cause | Fix |
+| Symptom | Likely cause | Fix |
 |---|---|---|
-| `jq: parse error` right after 2.1 | the first route hadn't reached APISIX | run the `until curl …` line, then curl again |
-| `404 Route Not Found` with the right host | wrong `ingressClassName`, or missing `Host: shop.lab` | see the break-fix |
-| `Missing API key` with a key | header name is `apikey`, not `Authorization` | `-H "apikey: $KEY"` |
-| 429 at once | the 5-per-minute budget is used up | wait for `X-RateLimit-Reset` seconds |
-| 401 with a fresh token | token from `localhost` (issuer mismatch) or older than 5 minutes | get it through the toolbox Pod again |
-| `curl: (60)` | lab-root-ca.crt missing or from an older run | rerun the `kubectl … lab-root-ca …` line |
-| Keycloak Pod not Ready after 5 minutes | not enough memory | `kubectl -n identity describe pod keycloak-keycloakx-0` |
+| `openldap-0` `ImagePullBackOff` | module images not loaded | `lab images m15` |
+| `ldapadd: Can't contact LDAP server` | port-forward not running | start it again (Ex 1.2, line 2) |
+| `ldapadd: Already exists (68)` on `ou=people` | users.ldif loaded twice | fine; go on |
+| `helm install keycloak` fails with `duplicate entries for key [name="KC_HTTP_ENABLED"]` | values from before 4 Dec 2026 | `git -C ~/lab/course pull`, copy `keycloak-values.yaml` again |
+| `ldapadd: Already exists (68)` on `ou=groups` | OpenLDAP installed with the chart's demo seed (old values) | `helm uninstall openldap`, reinstall with the current `openldap-values.yaml` |
+| Login page: `Restart login cookie not found` | not using `localhost` (Secure cookies over HTTP) | open http://localhost:8090 on the VM's desktop |
+| Keycloak Pod restarts during start | memory limit too low, or the liveness probe fires before start-up ends | `kubectl describe pod keycloak-keycloakx-0`; wait, it usually settles |
+| `kcadm: HTTP 401` | credentials not configured, or the admin Secret changed | redo `config credentials` |
+| LDAP sync adds 0 users | wrong `usersDn` or bind password | console: User federation > shop-ldap > Test connection / Test authentication |
+| App: `invalid_client` | client secret wrong | read it again (Ex 2.2) and restart the container |
+| App: `mismatching_state` | cookies from an earlier attempt | open a private window |
+| Token has no `groups` | mapper missing, or sync before the group mapper existed | add the mapper; sync again |

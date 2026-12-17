@@ -1,372 +1,385 @@
-# M13 · TLS with cert-manager, and secrets from a secret manager with External Secrets
+# M13 · RBAC, ServiceAccounts and NetworkPolicy
 
-Outline topics 4.1 and 4.2. You build a small certificate authority with cert-manager, serve the web tier over HTTPS with a certificate that renews itself, then stop keeping passwords in YAML: External Secrets syncs them from a secret manager, first a simulated one on kind, then **OCI Vault** on OKE with no API keys anywhere, through workload identity.
+Outline topic 4.3. You find out who you are to the API server, give a ServiceAccount exactly the rights a deploy pipeline needs, create a human user with a certificate, let a Pod call the API with its own short-lived token, and fence a namespace with NetworkPolicies so only the frontend can reach the database.
 
 > **Ticket KG-113** · from: the auditors
 >
-> "The shop is HTTP only, and its passwords are in Git."
+> "Our CI pipeline is cluster-admin, and every service can reach Redis."
 >
-> **Done when:** the shop serves HTTPS with a certificate that renews itself, and its password comes from a secret manager (Exercises 1-4).
+> **Done when:** the pipeline has exactly the rights it needs, a person signs in with a certificate, and only the web tier reaches Redis (Exercises 2-6).
 
-**Time:** about 2 hours (kind: 1 h 20 min; OKE: 40 min).
+**Time:** about 1 hour 45 minutes.
 
 Key terms: [GLOSSARY.md#m13](../GLOSSARY.md#m13)
 
-**You need:** the baseline (kind cluster, `localhost/web:1.0` in kind; on OKE your namespace `student$NN` and your OCI CLI from M2). Behind? `lab start m13`.
-
-> Exercises 1 to 3 and the break-fix are tested on kind. Exercise 4 (OCI Vault on OKE) was tested on 6 Dec 2026 on a student seat with the class cluster's ESO and IAM policy.
+**You need:** the kind cluster. No catch-up script: this module creates everything it uses.
 
 ## Before you start
 
 ```bash
 lab status
-lab images m13                      # load this module's pre-pulled images into kind (1-3 min)
-ls ~/lab/charts/cert-manager-*.tgz ~/lab/charts/external-secrets-*.tgz
 cp -r ~/lab/course/m13 ~/lab/work/ && cd ~/lab/work/m13
 ```
 
-> **Your track in this module:** Exercise 1: your track · Exercise 2: your track · Exercise 3: your track · Exercise 4: **OKE** · Break-fix challenge: your track.
+**The three questions the API server asks about every request:** **Authentication**, who are you (client certificate, bearer token, OIDC)? **Authorization**, may you do this verb on this resource here (RBAC)? **Admission**, is the object acceptable (quotas, policies, webhooks, M3 and M14)? Kubernetes has no user database: users exist only as names inside certificates or tokens. ServiceAccounts are the one kind of identity Kubernetes stores itself.
 
-## Exercise 1: cert-manager and a lab CA (4.1)
+> **Your track in this module:** Exercise 1: your track · Exercise 2: your track · Exercise 3: **kind** · Exercise 4: your track · Exercise 5: **kind** · Exercise 6: your track · Break-fix challenge: your track.
+> OKE track: exercises marked **kind** run in context `kind-lab` (`kubectl config use-context kind-lab`); switch back with `kubectl config use-context oke`. Your prompt shows the context.
+
+## Exercise 1: Who am I?
 
 **Where:** your track (kind or OKE)
 
-*In the story:* the audit says "HTTP only". First the shop needs a certificate authority it trusts.
+*In the story:* the auditors start with one question: who are you to this cluster, and what may you do?
 
-> **On OKE:** cert-manager is an OKE add-on: skip the `helm install`. A ClusterIssuer is cluster-wide, so make the same two issuers as namespaced **Issuers** in your namespace:
->
-> ```bash
-> oke-yaml 01-issuers.yaml | yq '(select(.kind=="ClusterIssuer").kind) = "Issuer" | (select(.kind=="Certificate").spec.issuerRef.kind) = "Issuer"' | kubectl apply -f -
-> kubectl wait --for=condition=Ready certificate/lab-root-ca --timeout=60s
-> kubectl get secret lab-root-ca -o jsonpath='{.data.tls\.crt}' | base64 -d > lab-root-ca.crt
-> ```
->
-> An Issuer reads its CA Secret from its own namespace, so `lab-root-ca` lives in yours. Each team gets its own CA this way; a platform team would offer one ClusterIssuer to all.
-
-**1.1 Install.**
+> **On OKE:** `kubectl auth whoami` shows your OCI user (OKE signs you in with an OCI token, `oci ce cluster generate-token`, not a client certificate). You can't list ClusterRoleBindings: that's cluster-wide. See what you may do instead: `kubectl auth can-i --list | head -20` and `kubectl get rolebinding` (your namespace's `admin` binding is the reason).
 
 ```bash
-helm install cert-manager ~/lab/charts/cert-manager-*.tgz -n cert-manager --create-namespace \
-  --set crds.enabled=true --wait
-kubectl -n cert-manager get deploy
-kubectl get crd | grep cert-manager.io
-```
-
-**Expected** (about 10 seconds):
-
-```
-NAME                      READY   UP-TO-DATE   AVAILABLE   AGE
-cert-manager              1/1     1            1           11s
-cert-manager-cainjector   1/1     1            1           11s
-cert-manager-webhook      1/1     1            1           11s
-certificaterequests.cert-manager.io   …
-certificates.cert-manager.io          …
-challenges.acme.cert-manager.io       …
-clusterissuers.cert-manager.io        …
-issuers.cert-manager.io               …
-orders.acme.cert-manager.io           …
-```
-
-Three Deployments: `cert-manager` (the controller that issues and renews), `cert-manager-webhook` (validates your objects) and `cert-manager-cainjector` (injects CA bundles into webhooks and APIServices). Six CRDs; `orders` and `challenges` are for ACME (Let's Encrypt).
-
-**1.2 Bootstrap a CA.**
-
-```bash
-cat 01-issuers.yaml
-kubectl apply -f 01-issuers.yaml
-kubectl -n cert-manager wait --for=condition=Ready certificate/lab-root-ca --timeout=60s
-kubectl get clusterissuer
-kubectl -n cert-manager get secret lab-root-ca -o jsonpath='{.data.tls\.crt}' | base64 -d > lab-root-ca.crt
-openssl x509 -in lab-root-ca.crt -noout -subject -issuer -ext basicConstraints
+kubectl auth whoami
+kubectl config view --minify -o jsonpath='{.users[0].name}{"\n"}'
+kubectl get clusterrolebinding -o wide | grep -E 'cluster-admin|kubeadm:cluster-admins'
+kubectl auth can-i '*' '*' --all-namespaces
 ```
 
 **Expected:**
 
 ```
-NAME         READY   AGE
-lab-ca       True    0s
-selfsigned   True    0s
-subject=CN=K8s PE Lab Root CA
-issuer=CN=K8s PE Lab Root CA
-X509v3 Basic Constraints: critical
-    CA:TRUE
+ATTRIBUTE                                           VALUE
+Username                                            kubernetes-admin
+Groups                                              [kubeadm:cluster-admins system:authenticated]
+Extra: authentication.kubernetes.io/credential-id   [X509SHA256=da13ad59…]
+kind-lab
+cluster-admin            ClusterRole/cluster-admin   8h   system:masters
+kubeadm:cluster-admins   ClusterRole/cluster-admin   8h   kubeadm:cluster-admins
+yes
 ```
 
-Subject and issuer are the same: the root signed itself, and `CA:TRUE` lets it sign others. From now on `lab-ca` signs certificates for anything in the cluster.
+You authenticate with a client certificate (`X509SHA256=…`) whose subject says user `kubernetes-admin`, group `kubeadm:cluster-admins`. The **group**, not the user, is bound to `cluster-admin`: that's why `can-i '*' '*'` says `yes`. On OKE (M2), your identity was your OCI user, mapped by OKE, and bound only in `student$NN`.
 
-**Issuers you'd use for real:** `ACME` (Let's Encrypt, with HTTP-01 or DNS-01 challenges) for public names; a company CA, Vault PKI or **OCI Certificates** for internal names. Only the `issuerRef` changes; Certificates look the same.
-
-## Exercise 2: HTTPS for the web tier, renewed automatically (4.1)
+## Exercise 2: A ServiceAccount for a deploy pipeline (4.3)
 
 **Where:** your track (kind or OKE)
 
-*In the story:* HTTPS for the storefront, renewed automatically, so it never expires on a Saturday night.
+*In the story:* the audit finding: "the CI pipeline is cluster-admin". Give it only what it needs.
 
 > **On OKE:**
-> ```bash
-> oke-yaml 02-web-tls.yaml | yq '(select(.kind=="Certificate").spec.issuerRef.kind) = "Issuer"' | kubectl apply -f -
-> kubectl rollout status deploy/tls-proxy
-> kubectl port-forward svc/tls-proxy 8443:443 &
-> ```
->
-> Write `8443` wherever this exercise says `30443` (`--resolve shop.lab:8443:127.0.0.1 https://shop.lab:8443/...`, `-connect 127.0.0.1:8443`). Stop the port-forward with `kill %1` at the end.
+> - `oke-yaml 01-storefront.yaml | kubectl apply -f -`: the pipeline's ServiceAccount, Role and RoleBinding go in your namespace. Drop `-n storefront` from every command, and set `SA=system:serviceaccount:student$NN:deployer`.
+> - For the "another namespace" test, `-n default` still works: the answer is `no`.
+> - The context: `kubectl config set-context deployer@oke --cluster=$(kubectl config view --minify --context oke -o jsonpath='{.clusters[0].name}') --user=deployer --namespace=student$NN`, and use `--context deployer@oke`. Use `--image=$(oke-yaml --image docker.io/library/nginx:stable)` for `hello` (and the pull secret: `kubectl --context deployer@oke create deployment hello ... --dry-run=client -o yaml | oke-yaml - | kubectl --context deployer@oke apply -f -`).
 
-**2.1 Request and use a certificate.**
+**2.1 Role and RoleBinding.**
 
 ```bash
-kubectl apply -f 02-web-tls.yaml
-kubectl wait --for=condition=Ready certificate/shop-tls --timeout=60s
-kubectl get certificate,certificaterequest
-kubectl get secret shop-tls -o jsonpath='{.type}{"\n"}'
-kubectl rollout status deploy/web && kubectl rollout status deploy/tls-proxy
-curl -s --cacert lab-root-ca.crt --resolve shop.lab:30443:127.0.0.1 https://shop.lab:30443/api/info | jq -r .title
-curl -s -o /dev/null -w '%{http_code}\n' --resolve shop.lab:30443:127.0.0.1 https://shop.lab:30443/ ; echo "exit $?"
+cat 01-storefront.yaml
+kubectl apply -f 01-storefront.yaml
+SA=system:serviceaccount:storefront:deployer
+kubectl auth can-i create deployments -n storefront --as=$SA
+kubectl auth can-i delete pods -n storefront --as=$SA
+kubectl auth can-i create deployments -n default --as=$SA
+kubectl auth can-i get secrets -n storefront --as=$SA
+kubectl auth can-i --list -n storefront --as=$SA | head -12
+```
+
+**Expected:** `yes`, `no`, `no`, `no`, then:
+
+```
+Resources                                       Non-Resource URLs   Resource Names   Verbs
+selfsubjectreviews.authentication.k8s.io        []                  []               [create]
+selfsubjectaccessreviews.authorization.k8s.io   []                  []               [create]
+selfsubjectrulesreviews.authorization.k8s.io    []                  []               [create]
+deployments.apps                                []                  []               [get list watch create update patch delete]
+replicasets.apps                                []                  []               [get list watch create update patch delete]
+pods/log                                        []                  []               [get list watch]
+pods                                            []                  []               [get list watch]
+                                                [/api/*]            []               [get]
+...
+```
+
+The Role's rules plus a few that every authenticated identity gets (self-subject reviews, discovery URLs). A **Role** is a list of allowed verbs on resources in one namespace; a **RoleBinding** gives it to subjects. There is no "deny": RBAC only adds permissions.
+
+**2.2 Use it for real, with a short-lived token.**
+
+```bash
+TOKEN=$(kubectl -n storefront create token deployer --duration=1h)
+echo $TOKEN | cut -d. -f2 | base64 -d 2>/dev/null | jq '{sub, aud, exp: (.exp|todate)}'
+kubectl --token=$TOKEN auth whoami | head -2
 ```
 
 **Expected:**
 
 ```
-NAME                                   READY   SECRET     AGE
-certificate.cert-manager.io/shop-tls   True    shop-tls   0s
-NAME                                            APPROVED   DENIED   READY   ISSUER   REQUESTER                                         AGE
-certificaterequest.cert-manager.io/shop-tls-1   True                True    lab-ca   system:serviceaccount:cert-manager:cert-manager   0s
-kubernetes.io/tls
-deployment "web" successfully rolled out
-deployment "tls-proxy" successfully rolled out
-M13 behind TLS
-000
-exit 60
+{
+  "sub": "system:serviceaccount:storefront:deployer",
+  "aud": [
+    "https://kubernetes.default.svc.cluster.local"
+  ],
+  "exp": "2026-12-04T00:36:47Z"
+}
+ATTRIBUTE   VALUE
+Username    kubernetes-admin
 ```
 
-The certificate is issued within a second. The Secret has type `kubernetes.io/tls` (`tls.crt`, `tls.key`, `ca.crt`). With `--cacert`, curl trusts the chain and prints the title; without it, curl refuses (`000`, exit code 60: unknown issuer). That's exactly what browsers do with an unknown CA.
-
-**2.2 Look at what was issued.**
+The token is a JWT for the ServiceAccount, valid 1 hour. But `whoami` with `--token` still says **kubernetes-admin**: your kubeconfig user also has a client certificate, kubectl presents it during the TLS handshake, and the API server authenticates the certificate first. Tested this way, the deployer would seem to have every right. Put the token in a kubeconfig user of its own:
 
 ```bash
-echo | openssl s_client -connect 127.0.0.1:30443 -servername shop.lab 2>/dev/null | openssl x509 -noout -subject -issuer -ext subjectAltName -dates
-kubectl get certificate shop-tls -o jsonpath='{.status.notAfter}{"  renew at "}{.status.renewalTime}{"\n"}'
+kubectl config set-credentials deployer --token=$TOKEN
+kubectl config set-context deployer@lab --cluster=kind-lab --user=deployer --namespace=storefront
+kubectl --context deployer@lab auth whoami | head -2
+kubectl --context deployer@lab create deployment hello --image=docker.io/library/nginx:stable
+kubectl --context deployer@lab rollout status deploy/hello
+kubectl --context deployer@lab get secrets
+kubectl --context deployer@lab get nodes
 ```
 
 **Expected:**
 
 ```
-subject=
-issuer=CN=K8s PE Lab Root CA
-X509v3 Subject Alternative Name: critical
-    DNS:shop.lab, DNS:www.shop.lab
-notBefore=Dec  3 23:52:26 2026 GMT
-notAfter=Dec  4 23:52:26 2026 GMT
-2026-12-04T23:52:26Z  renew at 2026-12-04T15:52:26Z
+Username    system:serviceaccount:storefront:deployer
+deployment.apps/hello created
+deployment "hello" successfully rolled out
+Error from server (Forbidden): secrets is forbidden: User "system:serviceaccount:storefront:deployer" cannot list resource "secrets" in API group "" in the namespace "storefront"
+Error from server (Forbidden): nodes is forbidden: User "system:serviceaccount:storefront:deployer" cannot list resource "nodes" in API group "" at the cluster scope
 ```
 
-An empty subject and two SANs: browsers ignore the CN, only SANs count. Valid 24 hours; renewal is scheduled 16 hours after issue (`renewBefore: 8h`).
+Read the error: it names the identity, verb, resource and namespace (or cluster scope), exactly what a missing rule needs. Check `auth whoami` whenever a permission test surprises you.
 
-**2.3 Force a renewal.**
+**Why it matters:** a CI/CD system (or Argo CD on Day 5) should never hold your admin kubeconfig. Give it a ServiceAccount scoped to the namespaces it deploys to, with short-lived tokens (`kubectl create token`, or OIDC federation from GitHub Actions/OCI DevOps) instead of long-lived secrets.
+
+## Exercise 3: A human user with a client certificate (4.3)
+
+**Where:** kind, whatever your track
+
+*In the story:* a new colleague, Jane, needs read access with her own name on it, not a shared admin file.
 
 ```bash
-SERIAL1=$(kubectl get secret shop-tls -o jsonpath='{.data.tls\.crt}' | base64 -d | openssl x509 -noout -serial)
-kubectl patch certificate shop-tls --type merge -p '{"spec":{"renewBefore":"23h59m"}}'
-kubectl wait --for=jsonpath='{.status.revision}'=2 certificate/shop-tls --timeout=90s
-kubectl patch certificate shop-tls --type merge -p '{"spec":{"renewBefore":"8h"}}'
-kubectl get certificaterequest
-SERIAL2=$(kubectl get secret shop-tls -o jsonpath='{.data.tls\.crt}' | base64 -d | openssl x509 -noout -serial)
-echo "$SERIAL1 -> $SERIAL2"
-echo | openssl s_client -connect 127.0.0.1:30443 -servername shop.lab 2>/dev/null | openssl x509 -noout -serial
-kubectl rollout restart deploy/tls-proxy && kubectl rollout status deploy/tls-proxy
-echo | openssl s_client -connect 127.0.0.1:30443 -servername shop.lab 2>/dev/null | openssl x509 -noout -serial
+openssl genrsa -out jane.key 2048
+openssl req -new -key jane.key -out jane.csr -subj "/CN=jane/O=dev"
+cat <<EOF | kubectl apply -f -
+apiVersion: certificates.k8s.io/v1
+kind: CertificateSigningRequest
+metadata: {name: jane}
+spec:
+  request: $(base64 -w0 < jane.csr)
+  signerName: kubernetes.io/kube-apiserver-client
+  expirationSeconds: 86400
+  usages: [client auth]
+EOF
+kubectl get csr jane
+kubectl certificate approve jane
+kubectl get csr jane -o jsonpath='{.status.certificate}' | base64 -d > jane.crt
+openssl x509 -in jane.crt -noout -subject -issuer -enddate
 ```
-
-`renewBefore: 23h59m` on a 24-hour certificate means "renew one minute after issue". The `wait` returns as soon as revision 2 is issued (at once if the certificate is already older than a minute), and restoring `8h` straight away stops it from renewing again every minute.
 
 **Expected:**
 
 ```
-certificate.cert-manager.io/shop-tls condition met
-NAME         APPROVED   DENIED   READY   ISSUER   ...
-shop-tls-2   True                True    lab-ca   ...
-serial=4988D0F1D3E62EFDB248FB03209028FC297E05AC -> serial=7968EDFCA0C32C928AB45FE6E12D4E4D9260D735
-serial=4988D0F1D3E62EFDB248FB03209028FC297E05AC
-deployment "tls-proxy" successfully rolled out
-serial=7968EDFCA0C32C928AB45FE6E12D4E4D9260D735
+NAME   AGE   SIGNERNAME                            REQUESTOR          REQUESTEDDURATION   CONDITION
+jane   0s    kubernetes.io/kube-apiserver-client   kubernetes-admin   24h                 Pending
+certificatesigningrequest.certificates.k8s.io/jane approved
+subject=O=dev, CN=jane
+issuer=CN=kubernetes
+notAfter=Dec  4 23:32:13 2026 GMT
 ```
 
-Request `shop-tls-2` (cert-manager keeps only the latest request by default), a new serial and a new key (`rotationPolicy: Always`). The Secret changed at once, but nginx read the files at start: it served the **old** serial until the restart. Ingress and Gateway controllers (M9, M15) watch the Secret and reload by themselves.
+The CSR goes from `Pending` to `Approved,Issued` (`kubectl get csr jane` again shows it). The certificate is issued by the cluster CA (`CN=kubernetes`) and valid 24 hours. **CN becomes the user name, O the group.**
 
-## Exercise 3: External Secrets on kind (4.2)
+```bash
+kubectl config set-credentials jane --client-key=jane.key --client-certificate=jane.crt --embed-certs
+kubectl config set-context jane@lab --cluster=kind-lab --user=jane --namespace=storefront
+kubectl --context jane@lab get pods
+kubectl create rolebinding dev-view --clusterrole=view --group=dev -n storefront
+kubectl --context jane@lab get pods
+kubectl --context jane@lab auth whoami
+```
+
+**Expected:**
+
+```
+Error from server (Forbidden): pods is forbidden: User "jane" cannot list resource "pods" in API group "" in the namespace "storefront"
+rolebinding.rbac.authorization.k8s.io/dev-view created
+NAME                     READY   STATUS    RESTARTS   AGE
+hello-77f4776d96-67l5d   1/1     Running   0          2m
+Username   jane
+Groups     [dev system:authenticated]
+```
+
+First `Forbidden`: Jane is authenticated, not authorized. Then the Pod list, once the **group** `dev` has `view` in `storefront`. Binding groups rather than users means onboarding someone is just issuing them a credential with the right group.
+
+**Why certificates are a poor fit for people:** they can't be revoked before they expire (Kubernetes has no CRL), and anyone with the key is Jane. Real clusters use OIDC (Keycloak in M15, OCI IAM on OKE) with short-lived tokens. Keep client certificates for break-glass admin access.
+
+## Exercise 4: A Pod that calls the API (4.3)
 
 **Where:** your track (kind or OKE)
 
-*In the story:* "passwords in Git". The shop's Redis password comes from a secret manager instead, and rotates without a redeploy.
+*In the story:* some of the shop's own Pods call the API. Give them the least they need, and see the token they carry.
 
-> **On OKE:** External Secrets Operator is installed on OKE once for the class: skip the `helm install`. You can't create the `vault-sim` namespace, so your own namespace plays the secret manager: create `shop-redis` without `-n vault-sim`, then
->
-> ```bash
-> oke-yaml 03-eso-local.yaml | yq '(select(.kind=="SecretStore").spec.provider.kubernetes.remoteNamespace) = "student" + strenv(NN)' | kubectl apply -f -
-> ```
->
-> Drop `-n vault-sim` from the rotation command too. The sync and the rotation behave the same; only the "far away" store is nearer. Exercise 4 is the real thing.
-
-**Why?** In M2, `redis-auth` was created by hand and lived only in the cluster; in Git it would be base64, which is not encryption. The pattern teams use: the password lives in a **secret manager** (OCI Vault, HashiCorp Vault, AWS/Azure/GCP); **External Secrets Operator (ESO)** reads it and creates the Kubernetes Secret, and keeps it in sync. Git holds only a pointer.
-
-**3.1 Install ESO.**
+> **On OKE:** `oke-yaml 02-pod-reader.yaml | kubectl apply -f -`, and drop `-n storefront` from the commands. The Pod's token is the same kind of projected token; only the issuer (`iss`) is OKE's.
 
 ```bash
-helm install external-secrets ~/lab/charts/external-secrets-*.tgz -n external-secrets --create-namespace --wait
-kubectl -n external-secrets get deploy
-kubectl get crd | grep -E 'externalsecrets|secretstores'
-```
-
-**Expected** (about 30 seconds): three Deployments `external-secrets`, `external-secrets-cert-controller` and `external-secrets-webhook`, all `1/1`, and the CRDs `clusterexternalsecrets`, `clustersecretstores`, `externalsecrets` and `secretstores` (`external-secrets.io`).
-
-**3.2 A simulated secret manager.** The namespace `vault-sim` plays the role of the vault; ESO reads it with the Kubernetes provider. With OCI Vault (Exercise 4) only the `SecretStore` changes.
-
-```bash
-kubectl create ns vault-sim
-kubectl -n vault-sim create secret generic shop-redis --save-config --from-literal=password="$(openssl rand -hex 12)"
-kubectl apply -f 03-eso-local.yaml
-sleep 5
-kubectl get secretstore vault-sim
-kubectl get externalsecret redis-auth
-kubectl get secret redis-auth -o jsonpath='{.data.REDIS_PASSWORD}' | base64 -d; echo
-kubectl get secret redis-auth -o jsonpath='{.metadata.ownerReferences[0].kind}{"\n"}'
+kubectl apply -f 02-pod-reader.yaml
+kubectl -n storefront wait --for=condition=Ready pod/inspector
+kubectl -n storefront exec inspector -- ls /var/run/secrets/kubernetes.io/serviceaccount/
+kubectl -n storefront exec inspector -- sh -c 'T=$(cat /var/run/secrets/kubernetes.io/serviceaccount/token); \
+  curl -s --cacert /var/run/secrets/kubernetes.io/serviceaccount/ca.crt -H "Authorization: Bearer $T" \
+  https://kubernetes.default.svc/api/v1/namespaces/storefront/pods | grep -o "\"kind\": \"PodList\""'
+kubectl -n storefront exec inspector -- sh -c 'T=$(cat /var/run/secrets/kubernetes.io/serviceaccount/token); \
+  curl -s -o /dev/null -w "%{http_code}\n" --cacert /var/run/secrets/kubernetes.io/serviceaccount/ca.crt -H "Authorization: Bearer $T" \
+  https://kubernetes.default.svc/api/v1/namespaces/storefront/secrets'
+kubectl -n storefront get pod inspector -o jsonpath='{.spec.volumes[0].projected.sources[0].serviceAccountToken}{"\n"}'
+kubectl -n storefront exec inspector -- cat /var/run/secrets/kubernetes.io/serviceaccount/token | cut -d. -f2 | base64 -d 2>/dev/null | jq -c '{sub, exp: (.exp|todate), pod: .["kubernetes.io"].pod.name}'
 ```
 
 **Expected:**
 
 ```
-NAME        AGE   STATUS   CAPABILITIES   READY
-vault-sim   6s    Valid    ReadWrite      True
-NAME         STORETYPE     STORE       REFRESH INTERVAL   STATUS         READY   LAST SYNC
-redis-auth   SecretStore   vault-sim   15s                SecretSynced   True    6s
-e6f1…                     (the same 24 characters as vault-sim/shop-redis)
-ExternalSecret
+ca.crt
+namespace
+token
+"kind": "PodList"
+403
+{"expirationSeconds":3607,"path":"token"}
+{"sub":"system:serviceaccount:storefront:inspector","exp":"2027-12-03T23:37:23Z","pod":"inspector"}
 ```
 
-`redis-auth` holds the value from the "vault" and is owned by the ExternalSecret.
+The Pod list works (ClusterRole `view` bound in `storefront`); Secrets give `403` (`view` deliberately excludes Secrets). The token is **projected** and **bound** to this Pod: useless once the Pod is deleted. It asks for 3607 seconds, yet `exp` is a year away: the API server extends projected tokens by default (`--service-account-extend-token-expiration`) so that old clients which never re-read the file keep working, and it logs any use after the first hour. The kubelet still refreshes the file well before that: once 80% of the requested lifetime has passed (about 48 minutes here).
 
-**3.3 Rotate at the source.**
+**Why it matters:** every Pod gets a token by default, even if it never calls the API. For workloads that don't need it set `automountServiceAccountToken: false`: one less credential to steal if the container is compromised. On OKE, the same projected tokens are what **workload identity** exchanges for OCI credentials (no API keys in Pods).
+
+## Exercise 5: Built-in and aggregated ClusterRoles
+
+**Where:** kind, whatever your track
+
+*In the story:* how the built-in roles grow when you add a new kind of object.
 
 ```bash
-kubectl -n vault-sim create secret generic shop-redis --from-literal=password=rotated-$(date +%s) --dry-run=client -o yaml | kubectl apply -f -
-sleep 20; kubectl get secret redis-auth -o jsonpath='{.data.REDIS_PASSWORD}' | base64 -d; echo
-kubectl delete secret redis-auth; sleep 20; kubectl get secret redis-auth
+kubectl get clusterrole view edit admin cluster-admin
+kubectl get clusterrole view -o jsonpath='{.aggregationRule}{"\n"}' | jq .
+kubectl describe clusterrole view | grep -E 'secrets|pods ' 
+kubectl get clusterrole edit -o yaml | grep -B2 -A2 'secrets' | head
+kubectl get clusterrole -l rbac.authorization.k8s.io/aggregate-to-view=true -o name
 ```
 
-**Expected:** `rotated-<number>` (it arrived after 12 seconds, within the 15 s `refreshInterval`), then `secret "redis-auth" deleted` and the Secret listed again: ESO recreated it within a second (after the `sleep` its age shows about 20 s). Remember M2 6.5: Pods that read the password from env still need a restart. Tools like Reloader, or Argo CD (Day 5), automate that.
+**Expected:** the four roles exist; `view`'s aggregation rule is `{"clusterRoleSelectors":[{"matchLabels":{"rbac.authorization.k8s.io/aggregate-to-view":"true"}}]}`; `describe` lists `pods [get list watch]` and no `secrets`; `edit` lists `secrets`; and two roles carry the label: `system:aggregate-to-view` and `system:metrics-server-aggregated-reader`.
 
-## Exercise 4: OCI Vault with workload identity on OKE (4.2)
+`view`, `edit` and `admin` are **aggregated**: their rules are collected from other ClusterRoles carrying labels like `rbac.authorization.k8s.io/aggregate-to-view: "true"`, so add-ons can extend them: Metrics Server (M4) added `pods.metrics.k8s.io` to `view` this way, and KEDA, Istio and Argo CD do the same. `view` has no Secrets; `edit` can read and write them, which is why `edit` effectively includes reading every ServiceAccount token in the namespace.
 
-**Where:** OKE, whatever your track
+## Exercise 6: NetworkPolicy (4.3)
 
-*In the story:* the real secret manager: OCI Vault, read by the Pod's own identity, with no key anywhere in the cluster.
+**Where:** your track (kind or OKE)
 
-The instructor has installed ESO on the OKE cluster, created a ServiceAccount `eso-reader` in your namespace, and added an IAM policy that lets **that ServiceAccount, in that namespace, in this cluster** read secrets in your seat compartment. No API key goes into the cluster.
+*In the story:* the second finding: "every service can reach Redis". Only the storefront may.
 
-**4.1 Create a vault, a key and a secret in your compartment** (Console alternative: **Identity & Security > Vault**, region India South (Hyderabad), your compartment).
+> **On OKE:**
+> - Start from a namespace with nothing else running: `default-deny` cuts off **every** Pod in your namespace, not only this exercise's.
+> - `oke-yaml 03-netpol-app.yaml | kubectl apply -f -` and later `oke-yaml 04-netpol.yaml | kubectl apply -f -`; drop `-n shop`, and write `backend` for `backend.shop`.
+> - Skip the `outsider` lines: you have no second namespace. (Another student's namespace would do, with their permission; it's blocked the same way.)
+> - The class cluster enforces NetworkPolicy with Calico in policy-only mode next to Flannel. If `intruder` still gets `PONG` after `04-netpol.yaml`, tell the instructor: with Flannel alone, OKE stores the policies and enforces none of them, which is worth knowing before an audit.
+
+**6.1 Wide open first.**
 
 ```bash
-export OCI_CLI_REGION=ap-hyderabad-1
-COMP=<your seat compartment OCID from the slip>
-VAULT=$(oci kms management vault create --compartment-id $COMP --display-name student$NN-vault --vault-type DEFAULT \
-  --wait-for-state ACTIVE --query 'data.id' --raw-output)
-MGMT=$(oci kms management vault get --vault-id $VAULT --query 'data."management-endpoint"' --raw-output)
-KEY=$(oci kms management key create --compartment-id $COMP --display-name student$NN-key --endpoint $MGMT \
-  --key-shape '{"algorithm":"AES","length":32}' --protection-mode SOFTWARE --wait-for-state ENABLED --query 'data.id' --raw-output)
-oci vault secret create-base64 --compartment-id $COMP --vault-id $VAULT --key-id $KEY \
-  --secret-name student$NN-api-key --secret-content-content "$(printf 'v1-%s' $(openssl rand -hex 8) | base64)" \
-  --wait-for-state ACTIVE --query 'data.{name:"secret-name",state:"lifecycle-state"}'
+kubectl apply -f 03-netpol-app.yaml
+kubectl -n shop wait --for=condition=Ready pod/frontend pod/intruder --timeout=90s
+kubectl -n shop rollout status deploy/backend
+until kubectl -n shop exec frontend -- redis-cli -h backend PING; do sleep 1; done
+kubectl -n shop exec intruder -- redis-cli -h backend PING
+kubectl -n default run outsider --image=docker.io/library/redis:7 -- sleep infinity
+kubectl -n default wait --for=condition=Ready pod/outsider
+kubectl -n default exec outsider -- redis-cli -h backend.shop PING
 ```
 
-**Expected:** the vault takes about 70 seconds to become ACTIVE, the key and the secret about 15-20 seconds each; the secret shows `"state": "ACTIVE"`. A `DEFAULT` vault with a `SOFTWARE` key is the low-cost option for a lab; production keys are usually `HSM`.
+**Expected:** three `PONG`s. The first one may follow a `Could not connect to Redis at backend:6379: Connection refused`: for a second after the backend is Ready, kube-proxy's rules for the Service have no endpoint yet and reject the connection (M9); the loop retries. By default every Pod can reach every other Pod in the cluster, across namespaces.
 
-**4.2 Point ESO at it.**
+**6.2 Default deny, then allow exactly what's needed.**
 
 ```bash
-kubectl --context oke get sa eso-reader
-sed -e "s#<VAULT_OCID>#$VAULT#" -e "s#<SECRET_NAME>#student$NN-api-key#" oke/secretstore.yaml > oke/secretstore.mine.yaml
-kubectl --context oke apply -f oke/secretstore.mine.yaml
-kubectl --context oke get secretstore,externalsecret
-kubectl --context oke get secret app-config -o jsonpath='{.data.API_KEY}' | base64 -d; echo
+cat 04-netpol.yaml
+kubectl apply -f 04-netpol.yaml
+kubectl -n shop get networkpolicy
+kubectl -n shop exec frontend -- redis-cli -h backend PING
+kubectl -n shop exec intruder -- timeout 5 redis-cli -h backend PING; echo "exit $?"
+kubectl -n default exec outsider -- timeout 5 redis-cli -h backend.shop PING; echo "exit $?"
+kubectl -n shop exec frontend -- timeout 5 redis-cli -h kube-dns.kube-system PING; echo "exit $?"
 ```
 
-**Expected:** the ExternalSecret reaches `SecretSynced` / READY `True` within about 10 seconds, and the Secret holds `v1-…`. The SecretStore shows READY `True` with STATUS `ValidationUnknown`: the OCI provider doesn't test credentials up front when it uses workload identity. One or two `UpdateFailed ... could not get secret data from provider` warnings before `secret created` are normal while the first token is exchanged. The ESO Pod presented a token for `system:serviceaccount:student$NN:eso-reader`; OKE exchanged it for an OCI principal of type `workload`, and the policy `read secret-family … where request.principal.service_account = 'eso-reader'` allowed it. Workload identity needs an **Enhanced** OKE cluster (the class cluster is one); on a Basic cluster this token exchange isn't available.
+**Expected:**
 
-**4.3 Rotate in OCI Vault.**
-
-```bash
-SID=$(oci vault secret list --compartment-id $COMP --name student$NN-api-key --all --query 'data[0].id' --raw-output)
-oci vault secret update-base64 --secret-id $SID --secret-content-content "$(printf 'v2-%s' $(openssl rand -hex 8) | base64)" --query 'data."current-version-number"'
-sleep 40; kubectl --context oke get secret app-config -o jsonpath='{.data.API_KEY}' | base64 -d; echo
+```
+NAME                    POD-SELECTOR    AGE
+allow-dns               <none>          0s
+backend-from-frontend   tier=backend    0s
+default-deny            <none>          0s
+frontend-to-backend     tier=frontend   0s
+PONG
+command terminated with exit code 124
+exit 124
+command terminated with exit code 124
+exit 124
+command terminated with exit code 124
+exit 124
 ```
 
-**Expected:** version `2`, and within the 30 s refresh (about 10-15 s in practice) the Kubernetes Secret holds `v2-…`. Vault keeps every version; ESO can pin one (`remoteRef.version`) for controlled rollouts.
+`PONG` only from `frontend`. `intruder` and `outsider` time out (`exit 124` from `timeout`): their packets are dropped, not refused. `frontend` can resolve names (DNS is allowed) but can't open anything else: the last test, to CoreDNS on port 6379, times out too.
 
-**4.4 Clean up OKE.**
+| Policy | Selects | Effect |
+|---|---|---|
+| `default-deny` | every Pod in `shop` | nothing in, nothing out, unless another policy allows it |
+| `allow-dns` | every Pod in `shop` | egress to CoreDNS on 53 |
+| `backend-from-frontend` | backend | ingress from frontend Pods on 6379 |
+| `frontend-to-backend` | frontend | egress to backend Pods on 6379 |
 
-```bash
-kubectl --context oke delete -f oke/secretstore.mine.yaml
-oci vault secret schedule-secret-deletion --secret-id $SID --time-of-deletion $(date -u -d '+2 days' +%Y-%m-%dT%H:%M:%SZ)
-oci kms management vault schedule-deletion --vault-id $VAULT --time-of-deletion $(date -u -d '+7 days' +%Y-%m-%dT%H:%M:%SZ)
-kubectl config use-context kind-lab
-```
+Policies are **additive allow-lists** per Pod: once any policy selects a Pod for a direction, only what some policy allows gets through. Both ends need a matching rule (egress on the client, ingress on the server) when both are under default deny.
 
-**Expected:** both deletions answer with the scheduled time and state `SCHEDULING_DELETION` (then `PENDING_DELETION`); the key goes with the vault. A secret's deletion date must be 1-30 days ahead and a vault's 7-30 days; exactly `+1 day` can be rejected with `ScheduledTimeOfDeletion is in invalid range` because a second has passed by the time OCI checks it, hence `+2 days`.
-
-OCI never deletes vaults or secrets immediately: deletion is scheduled (7 days minimum for vaults) so a mistake can be undone.
+**Why it matters:** NetworkPolicy is enforced by the **CNI plugin**, not by Kubernetes itself. kindnet (kind's CNI) enforces it, as you just saw; on OKE, flannel does **not**, so you install Calico to enforce NetworkPolicy (Oracle documents this setup). The OCI VCN-Native Pod Networking CNI gives Pods VCN IP addresses, so network security groups (NSGs) can filter their traffic, but that is coarse filtering at the VCN level, not NetworkPolicy. A NetworkPolicy object on a cluster whose CNI ignores it is silently a no-op.
 
 ## Break-fix challenge
 
 **Where:** your track (kind or OKE)
 
-*In the story:* after a rotation, the shop's Secret stops updating, and nobody notices until it matters.
+*In the story:* after a policy "clean-up", the storefront can't find Redis any more.
 
-> **On OKE:** drop `-n vault-sim` from the setup line.
+> **On OKE:** drop `-n shop`. The break-fix only breaks where NetworkPolicy is enforced (see Exercise 6).
 
 ```bash
-kubectl patch externalsecret redis-auth --type json -p '[{"op":"replace","path":"/spec/data/0/remoteRef/key","value":"shop-redis-prod"}]'
-kubectl -n vault-sim create secret generic shop-redis --from-literal=password=after-break --dry-run=client -o yaml | kubectl apply -f -
-sleep 20; kubectl get secret redis-auth -o jsonpath='{.data.REDIS_PASSWORD}' | base64 -d; echo
+kubectl -n shop delete networkpolicy allow-dns
+kubectl -n shop exec frontend -- timeout 10 redis-cli -h backend PING; echo "exit $?"
 ```
 
-The rotated password never arrives. Find out why with `kubectl get externalsecret` and `kubectl describe externalsecret redis-auth`, then fix it.
+The frontend can no longer reach the backend (`exit 124` after 10 seconds), although `backend-from-frontend` and `frontend-to-backend` are unchanged. Explain why, and fix it **without** using an IP address.
 
 <details><summary>Hint, then the fix</summary>
 
-`kubectl get externalsecret` shows `SecretSyncedError`, `READY False`. `describe` only says `UpdateFailed … could not get secret data from provider`; the reason is in the controller's log: `kubectl -n external-secrets logs deploy/external-secrets | grep shop-redis-prod` shows `error processing spec.data[0] (key: shop-redis-prod), err: Secret does not exist`. The Kubernetes Secret keeps its **last good value**: ESO never deletes or blanks a Secret because the source is unreachable, which keeps apps running but hides the failure, so monitor the `Ready` condition. Fix: `kubectl apply -f 03-eso-local.yaml`; `after-break` arrives at once, because the change triggers a sync.
+`redis-cli -h backend` has to resolve `backend` first, and DNS (UDP/TCP 53 to CoreDNS in `kube-system`) is egress like anything else. Under default deny, no DNS means no connection, whatever the other policies say. `kubectl -n shop exec frontend -- timeout 5 getent hosts backend` times out too, while the same `PING` to the Service's ClusterIP (`kubectl -n shop get svc backend`) answers `PONG`. Put the DNS policy back: `kubectl apply -f 04-netpol.yaml`. "Default deny broke everything" is almost always DNS.
 
 </details>
 
-**Close the ticket (KG-113):** answer both findings: the shop on HTTPS with a certificate that renewed itself (Exercise 2), and the Redis password that reached the cluster from OCI Vault and rotated without a redeploy (Exercises 3 and 4).
+**Close the ticket (KG-113):** answer both audit findings with evidence: `kubectl auth can-i --list --as=$SA` for the pipeline (Exercise 2), and the three `redis-cli` results after `04-netpol.yaml` (Exercise 6).
 
 ## Clean-up
 
-cert-manager and ESO are heavy components on kind: remove them.
-
 ```bash
-kubectl delete -f 03-eso-local.yaml -f 02-web-tls.yaml --ignore-not-found
-kubectl delete ns vault-sim --ignore-not-found
-kubectl delete -f 01-issuers.yaml --ignore-not-found
-helm uninstall external-secrets -n external-secrets --wait; kubectl delete ns external-secrets
-helm uninstall cert-manager -n cert-manager --wait; kubectl delete ns cert-manager
-kubectl get crd -o name | grep -E 'cert-manager.io|external-secrets.io' | xargs -r kubectl delete
-rm -f lab-root-ca.crt
-kubectl get crd | grep -cE 'cert-manager|external-secrets'
+kubectl -n default delete pod outsider
+kubectl delete ns shop storefront
+kubectl delete csr jane
+kubectl config delete-context jane@lab; kubectl config delete-user jane
+kubectl config delete-context deployer@lab; kubectl config delete-user deployer
+rm -f jane.key jane.csr jane.crt
+kubectl config current-context
 ```
 
-> **On OKE:** in context `oke`: `oke-yaml 02-web-tls.yaml | kubectl delete --ignore-not-found -f -`, then `kubectl delete externalsecret redis-auth; kubectl delete secretstore vault-sim; kubectl delete rolebinding eso-reader; kubectl delete role secret-reader`, `kubectl delete issuer selfsigned lab-ca; kubectl delete certificate lab-root-ca` and `kubectl delete secret lab-root-ca shop-redis redis-auth --ignore-not-found`. Keep the ServiceAccount `eso-reader`: the course set it up for Exercise 4. Skip every `helm uninstall`, namespace and CRD line there: cert-manager and ESO on OKE are the class's.
+> **On OKE:** in context `oke`: `oke-yaml 04-netpol.yaml 03-netpol-app.yaml 02-pod-reader.yaml 01-storefront.yaml | kubectl delete --ignore-not-found -f -`, `kubectl delete deploy hello --ignore-not-found` and `kubectl config delete-context deployer@oke`. Skip the namespace and CSR lines there.
 
-**Expected** (about 20 seconds): `0`. Helm doesn't remove CRDs a chart installed with `crds.enabled`, and deleting CRDs deletes every object of that kind: on a shared cluster, never do this casually.
+**Expected** (about 45 seconds): the last line says `kind-lab`. Deleting a namespace deletes its Roles, RoleBindings, ServiceAccounts (and their tokens) and NetworkPolicies with it.
 
 ## Troubleshooting
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
-| `helm install cert-manager` times out | images not pre-pulled, or webhook not ready yet | `kubectl -n cert-manager get pods`; tell the instructor |
-| Certificate stuck `Issuing` | issuer not Ready, or wrong `issuerRef.kind` | `kubectl describe certificate`, then `kubectl describe certificaterequest` |
-| curl: `SSL certificate problem` | no `--cacert`, or connecting to an IP instead of `shop.lab` | use `--resolve shop.lab:30443:127.0.0.1` as written |
-| `curl: (7) Failed to connect … 30443` | `tls-proxy` not Ready (Secret missing) | `kubectl get pods -l app=tls-proxy` |
-| `curl` prints nothing right after apply | `web` not Ready yet (502 from nginx) | `kubectl rollout status deploy/web`, then again |
-| `kubectl wait … revision` times out | `renewBefore` not patched, or the issuer isn't Ready | `kubectl describe certificate shop-tls` |
-| SecretStore `InvalidProviderConfig` (kind) | `eso-reader` lacks RBAC in `vault-sim` | `kubectl -n vault-sim get rolebinding eso-reader` |
-| OKE SecretStore not Valid: `NotAuthorizedOrNotFound` | policy not in place for your namespace, or wrong vault OCID/region | tell the instructor; `echo $VAULT` |
-| `oci kms` commands fail with 404 for the key | used the wrong endpoint: keys use the vault's **management endpoint** | `--endpoint $MGMT` as written |
+| A ServiceAccount token seems to have admin rights | `kubectl --token=…` still sends your admin client certificate | `kubectl --token=… auth whoami`; use a kubeconfig user with only the token |
+| `can-i` says `yes` but the real call is `Forbidden` | you tested a different namespace or subresource (`pods/log`, `pods/exec`) | `kubectl auth can-i --list -n <ns> --as=<subject>` |
+| `error: You must be logged in to the server (Unauthorized)` with `--token` | token expired, or copied with a line break | create a new one |
+| CSR stays `Pending` | not approved yet | `kubectl certificate approve jane` |
+| `jane@lab` uses your admin rights | context points at the wrong user | `kubectl config view --minify --context jane@lab` |
+| NetworkPolicy has no effect | the CNI doesn't enforce it, or the policy's `podSelector` matches nothing | `kubectl -n shop describe networkpolicy`; check labels |
+| Everything times out after default deny | DNS egress missing | the `allow-dns` policy |
+| `Connection refused` from `backend` right after apply | Redis not listening yet | `kubectl -n shop rollout status deploy/backend` (it has a readiness probe) |

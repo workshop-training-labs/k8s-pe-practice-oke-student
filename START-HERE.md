@@ -19,14 +19,14 @@ If SSH times out from your network (some company networks block port 22), tell t
 
 ## 2. Activate your Red Hat Developer Sandbox (10 minutes)
 
-On Day 1 we compare Kubernetes distributions, including **Red Hat OpenShift** (Module 4). You'll use the free **Red Hat Developer Sandbox**: a personal OpenShift project in Red Hat's cloud. Activate it now, because activation can take a few minutes and may ask you to verify a phone number or email address.
+On Day 1 we compare Kubernetes distributions, including **Red Hat OpenShift** (Module 20). You'll use the free **Red Hat Developer Sandbox**: a personal OpenShift project in Red Hat's cloud. Activate it now, because activation can take a few minutes and may ask you to verify a phone number or email address.
 
 1. **Create a free Red Hat account**, or sign in with one you already have: <https://developers.redhat.com/register>
 2. **Open <https://developers.redhat.com/developer-sandbox>** and choose to start your sandbox. Complete the verification Red Hat asks for.
 3. When it's ready, **open the OpenShift web console** from the sandbox page and check that you can see your project.
-4. Keep your Red Hat login at hand for Module 4. The sandbox lasts **30 days**, so you can keep practising after the course.
+4. Keep your Red Hat login at hand for Module 20. The sandbox lasts **30 days**, so you can keep practising after the course.
 
-Do this on your own laptop or on the lab VM's desktop (Chrome is installed there). If verification fails (for example, the code doesn't arrive), tell the instructor: we'll sort it out before Module 4.
+Do this on your own laptop or on the lab VM's desktop (Chrome is installed there). If verification fails (for example, the code doesn't arrive), tell the instructor: we'll sort it out before Module 20.
 
 ## 3. Your track: kind or OKE (1 minute)
 

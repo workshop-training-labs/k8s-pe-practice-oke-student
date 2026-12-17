@@ -108,7 +108,7 @@ podman images
 - The controllers include cpuset, cpu, io, memory and pids.
 - The iptable_nat and ip6table_nat modules are loaded.
 - The inotify limits are 524288 and 512, and `Linger=yes`.
-- `podman images` lists about 38 images, which is normal: two `kindest/node` images (the one for your cluster shows TAG `<none>` because it is pinned by digest; `v1.35.8` is kept for Module 16), the pre-pulled lab images (busybox, nginx, redis, python, rabbitmq, postgres, curl), and the images later modules need, listed in `~/lab/VERSIONS.txt`.
+- `podman images` lists about 38 images, which is normal: two `kindest/node` images (the one for your cluster shows TAG `<none>` because it is pinned by digest; `v1.35.8` is kept for Module 21), the pre-pulled lab images (busybox, nginx, redis, python, rabbitmq, postgres, curl), and the images later modules need, listed in `~/lab/VERSIONS.txt`.
 
 | Setting | Where the image sets it | Without it |
 |---|---|---|
